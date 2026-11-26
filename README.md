@@ -1,3 +1,10 @@
+# leap0x7b/umac
+Personal fork of adafruit/umac, which in turn is a fork of evansm7/umac. This fork is experimental and mainly intended for testing in operating system development for legacy 68K-based Macs. (HEAVILY VIBECODED, BE WARNED)
+
+Original readme:
+
+---
+
 # Micro Mac (umac)
 
 v0.22 16 Dec 2024

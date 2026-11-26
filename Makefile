@@ -84,7 +84,7 @@ clean:
 # Mac driver sources (no need to generally rebuild
 # Needs a m68k-linux-gnu binutils, but not GCC.
 
-M68K_CROSS ?= m68k-linux-gnu-
+M68K_CROSS ?= m68k-apple-macos-
 M68K_AS = $(M68K_CROSS)as
 M68K_LD = $(M68K_CROSS)ld
 M68K_OBJCOPY = $(M68K_CROSS)objcopy

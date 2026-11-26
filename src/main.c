@@ -623,18 +623,22 @@ void    umac_absmouse(int x, int y, int button)
     if (!scc_get_mie()) return;
 #define MTemp_h 0x82a
 #define MTemp_v 0x828
+#define RawMouse_h 0x82e
+#define RawMouse_v 0x82c
 #define CrsrNew 0x8ce
 #define CrsrCouple 0x8cf
 
-        int oldx = RAM_RD16(MTemp_h);
-        int oldy = RAM_RD16(MTemp_v);
+        int oldx = RAM_RD16(RawMouse_h);
+        int oldy = RAM_RD16(RawMouse_v);
 
         if(x != oldx) {
             RAM_WR16(MTemp_h, x);
+            RAM_WR16(RawMouse_h, x);
         }
 
         if (y != oldy) {
             RAM_WR16(MTemp_v, y);
+            RAM_WR16(RawMouse_v, y);
         }
 
         if(x != oldx || y != oldy) {
@@ -652,13 +656,15 @@ void    umac_mouse(int deltax, int deltay, int button)
 {
     if (!scc_get_mie()) return;
         if(deltax) {
-            int16_t temp_h = RAM_RD16(MTemp_h) + deltax;
+            int16_t temp_h = RAM_RD16(RawMouse_h) + deltax;
             RAM_WR16(MTemp_h, temp_h);
+            RAM_WR16(RawMouse_h, temp_h);
         }
 
         if (deltay) {
-            int16_t temp_v = RAM_RD16(MTemp_v) - deltay;
+            int16_t temp_v = RAM_RD16(RawMouse_v) - deltay;
             RAM_WR16(MTemp_v, temp_v);
+            RAM_WR16(RawMouse_v, temp_v);
         }
 
         if(deltax || deltay) {
@@ -704,4 +710,3 @@ int     umac_loop(void)
 
 	return sim_done;
 }
-

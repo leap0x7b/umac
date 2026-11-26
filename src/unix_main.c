@@ -422,6 +422,7 @@ int     main(int argc, char *argv[])
 
                         copy_fb(framebuffer, ram_get_base() + umac_get_fb_offset());
 
+#if 0
         uint16_t *audioptr = (uint16_t*)((uint8_t*)ram_base + umac_get_audio_offset());
         for(int i=0; i<DISP_HEIGHT; i++) {
             int d = *audioptr++ & 0xff;
@@ -433,6 +434,7 @@ int     main(int argc, char *argv[])
                 }
             }
         }
+#endif
                         SDL_UpdateTexture(texture, NULL, framebuffer,
                                           DISP_WIDTH * sizeof (Uint32));
                         /* Scales texture up to window size */
