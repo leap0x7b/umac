@@ -71,6 +71,12 @@ static unsigned int g_int_controller_highest_int = 0;  /* Highest pending interr
 uint8_t *_ram_base;
 uint8_t *_rom_base;
 
+unsigned int umac_ram_size = RAM_SIZE;
+unsigned int umac_ram_mask = ((RAM_SIZE & (RAM_SIZE - 1)) == 0) ?
+                             (RAM_SIZE - 1) : 0;
+unsigned int umac_disp_width = DISP_WIDTH;
+unsigned int umac_disp_height = DISP_HEIGHT;
+
 #if ENABLE_AUDIO
 static int umac_volume, umac_sndres;
 #endif
@@ -357,7 +363,7 @@ static unsigned int  FAST_FUNC(cpu_read_instr_normal)(unsigned int address)
 {
         /* Can check for 0x400000 (ROM) and otherwise RAM */
         if ((address & 0xf00000) != ROM_ADDR)
-                return RAM_RD_ALIGNED_BE16(CLAMP_RAM_ADDR(address));
+                return RAM_RD_ALIGNED_BE16(clamp_ram_addr(address));
         else
                 return ROM_RD_ALIGNED_BE16(address & (ROM_SIZE - 1));
 }
@@ -369,7 +375,7 @@ static unsigned int  FAST_FUNC(cpu_read_instr_overlay)(unsigned int address)
         if (IS_ROM(address))
                 return ROM_RD_ALIGNED_BE16(address & (ROM_SIZE - 1));
         else /* RAM */
-                return RAM_RD_ALIGNED_BE16(CLAMP_RAM_ADDR(address));
+                return RAM_RD_ALIGNED_BE16(clamp_ram_addr(address));
 }
 
 unsigned int (*cpu_read_instr)(unsigned int address) = cpu_read_instr_overlay;
@@ -379,7 +385,7 @@ unsigned int    FAST_FUNC(cpu_read_byte)(unsigned int address)
 {
         /* Most likely a RAM access, followed by a ROM access, then I/O */
         if (IS_RAM(address))
-                return RAM_RD8(CLAMP_RAM_ADDR(address));
+                return RAM_RD8(clamp_ram_addr(address));
         if (IS_ROM(address))
                 return ROM_RD8(address & (ROM_SIZE - 1));
 
@@ -400,7 +406,7 @@ unsigned int    FAST_FUNC(cpu_read_byte)(unsigned int address)
 unsigned int    FAST_FUNC(cpu_read_word)(unsigned int address)
 {
         if (IS_RAM(address))
-                return RAM_RD16(CLAMP_RAM_ADDR(address));
+                return RAM_RD16(clamp_ram_addr(address));
         if (IS_ROM(address))
                 return ROM_RD16(address & (ROM_SIZE - 1));
 
@@ -414,7 +420,7 @@ unsigned int    FAST_FUNC(cpu_read_word)(unsigned int address)
 unsigned int    FAST_FUNC(cpu_read_long)(unsigned int address)
 {
         if (IS_RAM(address))
-                return RAM_RD32(CLAMP_RAM_ADDR(address));
+                return RAM_RD32(clamp_ram_addr(address));
         if (IS_ROM(address))
                 return ROM_RD32(address & (ROM_SIZE - 1));
 
@@ -429,7 +435,7 @@ unsigned int    FAST_FUNC(cpu_read_long)(unsigned int address)
 unsigned int    cpu_read_word_dasm(unsigned int address)
 {
         if (IS_RAM(address))
-                return RAM_RD16(CLAMP_RAM_ADDR(address));
+                return RAM_RD16(clamp_ram_addr(address));
         if (IS_ROM(address))
                 return ROM_RD16(address & (ROM_SIZE - 1));
 
@@ -440,7 +446,7 @@ unsigned int    cpu_read_word_dasm(unsigned int address)
 unsigned int    cpu_read_long_dasm(unsigned int address)
 {
         if (IS_RAM(address))
-                return RAM_RD32(CLAMP_RAM_ADDR(address));
+                return RAM_RD32(clamp_ram_addr(address));
         if (IS_ROM(address))
                 return ROM_RD32(address & (ROM_SIZE - 1));
 
@@ -453,7 +459,7 @@ unsigned int    cpu_read_long_dasm(unsigned int address)
 void    FAST_FUNC(cpu_write_byte)(unsigned int address, unsigned int value)
 {
         if (IS_RAM(address)) {
-                address = CLAMP_RAM_ADDR(address);
+                address = clamp_ram_addr(address);
                 RAM_WR8(address, value);
 #if ENABLE_AUDIO
                 if(IS_RAM_AUDIO_TRAP(address)) {
@@ -490,7 +496,7 @@ void    FAST_FUNC(cpu_write_byte)(unsigned int address, unsigned int value)
 void    FAST_FUNC(cpu_write_word)(unsigned int address, unsigned int value)
 {
         if (IS_RAM(address)) {
-                RAM_WR16(CLAMP_RAM_ADDR(address), value);
+                RAM_WR16(clamp_ram_addr(address), value);
                 return;
         }
         printf("Ignoring write %04x to address %08x\n", value&0xffff, address);
@@ -499,7 +505,7 @@ void    FAST_FUNC(cpu_write_word)(unsigned int address, unsigned int value)
 void    FAST_FUNC(cpu_write_long)(unsigned int address, unsigned int value)
 {
         if (IS_RAM(address)) {
-                RAM_WR32(CLAMP_RAM_ADDR(address), value);
+                RAM_WR32(clamp_ram_addr(address), value);
                 return;
         }
         printf("Ignoring write %08x to address %08x\n", value, address);
@@ -612,6 +618,19 @@ int     umac_init(void *ram_base, void *rom_base, disc_descr_t discs[DISC_NUM_DR
 void    umac_opt_disassemble(int enable)
 {
         disassemble = enable;
+}
+
+void    umac_configure(unsigned int ram_size, unsigned int disp_width,
+                       unsigned int disp_height)
+{
+        if (!ram_size || !disp_width || !disp_height)
+                return;
+
+        umac_ram_size = ram_size;
+        umac_ram_mask = ((ram_size & (ram_size - 1)) == 0) ?
+                        (ram_size - 1) : 0;
+        umac_disp_width = disp_width;
+        umac_disp_height = disp_height;
 }
 
 /* Provide mouse input (movement, button) data.

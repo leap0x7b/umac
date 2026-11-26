@@ -26,7 +26,7 @@
 #
 
 DEBUG ?= 0
-MEMSIZE ?= 128
+MEMSIZE ?= 512
 ENABLE_AUDIO ?= 1
 
 SOURCES = $(wildcard src/*.c)

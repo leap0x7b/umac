@@ -29,12 +29,14 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <fcntl.h>
 #include <getopt.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #if ENABLE_AUDIO
 #include <stdatomic.h>
@@ -48,30 +50,120 @@
 
 #include "keymap_sdl.h"
 
+#define UMAC_MEMSIZE_MAX 4096
+
 static void     print_help(char *n)
 {
         printf("Syntax: %s <options>\n"
-               "\t-r <rom path>\t\tDefault 'rom.bin'\n"
-               "\t-W <rom dump path>\tDump ROM after patching\n"
-               "\t-d <disc path>\n"
-               "\t-w\t\t\tEnable persistent disc writes (default R/O)\n"
-               "\t-i\t\t\tDisassembled instruction trace\n", n);
+               "\t-r, --rom <rom path>\t\tDefault 'rom.bin'\n"
+               "\t-W, --dumprom <rom dump path>\tDump ROM after patching\n"
+               "\t-d, --floppy <disk path>\n"
+               "\t-R, --readonly\t\t\tMake the disk read-only\n"
+               "\t-i, --trace\t\t\tDisassembled instruction trace\n"
+               "\t-m, --mem <size>\t\tRAM size, maximum %d KB (default %d KB)\n"
+               "\t-s, --screen <width>x<height>\tScreen size (default %dx%d)\n"
+               "\t-S, --scale <scale>\t\tDisplay scale (default 1x)\n"
+               "\t-M, --mouse <absolute|relative>\tMouse positioning mode\n", n,
+               UMAC_MEMSIZE_MAX, UMAC_MEMSIZE,
+               DISP_WIDTH, DISP_HEIGHT);
 }
 
-#define DISP_SCALE      (DISP_WIDTH < 800 && DISP_HEIGHT < 600 ? 2 : 1)
+static int      parse_ram_size(const char *arg, int *ram_kb)
+{
+        char *end;
+        long v = strtol(arg, &end, 10);
 
-static uint32_t framebuffer[DISP_WIDTH*DISP_HEIGHT];
+        if (end == arg || v <= 0)
+                return -1;
+
+        if (*end == 'm' || *end == 'M') {
+                v *= 1024;
+                end++;
+        } else if (*end == 'k' || *end == 'K') {
+                end++;
+        }
+        if (*end == 'b' || *end == 'B')
+                end++;
+
+        if (*end || v > UMAC_MEMSIZE_MAX)
+                return -1;
+
+        *ram_kb = v;
+        return 0;
+}
+
+static int      parse_screen_size(const char *arg, int *width, int *height)
+{
+        char sep, extra;
+        int n = sscanf(arg, "%d%c%d%c", width, &sep, height, &extra);
+
+        if (n != 3 || (sep != 'x' && sep != 'X' && sep != ','))
+                return -1;
+
+        if (*width <= 0 || *height <= 0)
+                return -1;
+
+        return 0;
+}
+
+static int      parse_screen_scale(const char *arg, double *scale)
+{
+        char *end;
+        double v = strtod(arg, &end);
+
+        if (end == arg)
+                return -1;
+
+        if (*end == 'x')
+                end++;
+
+        if (*end)
+                return -1;
+
+        *scale = v;
+        return 0;
+}
+
+static int      parse_mouse_mode(const char *arg, int *absmouse)
+{
+        if (!strcasecmp(arg, "abs") || !strcasecmp(arg, "absolute")) {
+                *absmouse = 1;
+                return 0;
+        }
+        if (!strcasecmp(arg, "rel") || !strcasecmp(arg, "relative")) {
+                *absmouse = 0;
+                return 0;
+        }
+        return -1;
+}
+
+static const struct option long_options[] = {
+        { "rom",      required_argument, NULL, 'r' },
+        { "floppy",   required_argument, NULL, 'd' },
+        { "dumprom",  required_argument, NULL, 'W' },
+        { "readonly", no_argument,       NULL, 'R' },
+        { "trace",    no_argument,       NULL, 'i' },
+        { "help",     no_argument,       NULL, 'h' },
+        { "mem",      required_argument, NULL, 'm' },
+        { "screen",   required_argument, NULL, 's' },
+        { "scale",    required_argument, NULL, 'S' },
+        { "mouse",    required_argument, NULL, 'M' },
+        { NULL,       0,                 NULL, 0 }
+};
+
+static double   disp_scale = 1.0;
+static uint32_t *framebuffer;
 
 /* Blit a 1bpp FB to a 32BPP RGBA output.  SDL2 doesn't appear to support
  * bitmap/1bpp textures, so expand.
  */
-static void     copy_fb(uint32_t *fb_out, uint8_t *fb_in)
+static void     copy_fb(uint32_t *fb_out, uint8_t *fb_in, int width, int height)
 {
         // Output L-R, big-endian shorts, with bits in MSB-LSB order:
-        for (int y = 0; y < DISP_HEIGHT; y++) {
-                for (int x = 0; x < DISP_WIDTH; x += 16) {
-                        uint8_t plo = fb_in[x/8 + (y * DISP_WIDTH/8) + 0];
-                        uint8_t phi = fb_in[x/8 + (y * DISP_WIDTH/8) + 1];
+        for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x += 16) {
+                        uint8_t plo = fb_in[x/8 + (y * width/8) + 0];
+                        uint8_t phi = fb_in[x/8 + (y * width/8) + 1];
                         for (int i = 0; i < 8; i++) {
                                 *fb_out++ = (plo & (0x80 >> i)) ? 0 : 0xffffffff;
                         }
@@ -138,13 +230,20 @@ int     main(int argc, char *argv[])
         char *disc_filename = NULL;
         int ofd;
         int ch;
+        int long_index = 0;
         int opt_disassemble = 0;
-        int opt_write = 0;
+        int opt_readonly = 0;
+        int opt_absmouse = 1;
+        int disp_width = DISP_WIDTH;
+        int disp_height = DISP_HEIGHT;
+        int ram_size_kb = UMAC_MEMSIZE;
+        unsigned int ram_size;
 
         ////////////////////////////////////////////////////////////////////////
         // Args
 
-        while ((ch = getopt(argc, argv, "r:d:W:ihw")) != -1) {
+        while ((ch = getopt_long(argc, argv, "r:d:W:ihRm:s:S:M:",
+                                 long_options, &long_index)) != -1) {
                 switch (ch) {
                 case 'r':
                         rom_filename = strdup(optarg);
@@ -158,12 +257,45 @@ int     main(int argc, char *argv[])
                         disc_filename = strdup(optarg);
                         break;
 
-                case 'w':
-                        opt_write = 1;
+                case 'R':
+                        opt_readonly = 1;
                         break;
 
                 case 'W':
                         rom_dump_filename = strdup(optarg);
+                        break;
+
+                case 'm':
+                        if (parse_ram_size(optarg, &ram_size_kb)) {
+                                fprintf(stderr, "Invalid RAM size '%s'\n",
+                                        optarg);
+                                return 1;
+                        }
+                        break;
+
+                case 's':
+                        if (parse_screen_size(optarg, &disp_width, &disp_height)) {
+                                fprintf(stderr, "Invalid screen size '%s' "
+                                        "(expected <width>x<height>)\n", optarg);
+                                return 1;
+                        }
+                        break;
+
+                case 'S':
+                        if (parse_screen_scale(optarg, &disp_scale)) {
+                                fprintf(stderr, "Invalid screen scale '%s'\n",
+                                        optarg);
+                                return 1;
+                        }
+                        break;
+
+                case 'M':
+                        if (parse_mouse_mode(optarg, &opt_absmouse)) {
+                                fprintf(stderr, "Invalid mouse mode '%s' "
+                                        "(expected 'absolute' or 'relative')\n",
+                                        optarg);
+                                return 1;
+                        }
                         break;
 
                 case 'h':
@@ -172,6 +304,23 @@ int     main(int argc, char *argv[])
                         return 1;
                 }
         }
+
+        ram_size = ram_size_kb * 1024;
+        if ((long)disp_width * disp_height / 8 + 0x380 > (long)ram_size) {
+                fprintf(stderr, "Screen %dx%d does not fit in %d KB of RAM\n",
+                        disp_width, disp_height, ram_size_kb);
+                return 1;
+        }
+
+        umac_configure(ram_size, disp_width, disp_height);
+        framebuffer = malloc((size_t)disp_width * disp_height *
+                             sizeof(*framebuffer));
+        if (!framebuffer) {
+                perror("framebuffer");
+                return 1;
+        }
+        printf("Configuration: %d KB RAM, %dx%dx1 screen\n",
+               ram_size_kb, disp_width, disp_height);
 
         ////////////////////////////////////////////////////////////////////////
         // Load memories/discs
@@ -191,7 +340,7 @@ int     main(int argc, char *argv[])
                 printf("Can't mmap ROM!\n");
                 return 1;
         }
-        if (rom_patch(rom_base)) {
+        if (rom_patch(rom_base, disp_width, disp_height, ram_size)) {
                 printf("Failed to patch ROM\n");
                 return 1;
         }
@@ -221,48 +370,42 @@ int     main(int argc, char *argv[])
                 perror("RAM");
                 return 1;
         }
-        if (ftruncate(ofd, RAM_SIZE)) {
+        if (ftruncate(ofd, ram_size)) {
                 perror("RAM ftruncate");
                 return 1;
         }
-        ram_base = mmap(0, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, ofd, 0);
+        ram_base = mmap(0, ram_size, PROT_READ | PROT_WRITE, MAP_SHARED, ofd, 0);
         if (ram_base == MAP_FAILED) {
                 perror("RAM mmap");
                 return 1;
         }
-        printf("RAM mapped at %p\n", (void *)ram_base);
+        printf("RAM mapped at %p, size %u\n", (void *)ram_base, ram_size);
 
         disc_descr_t discs[DISC_NUM_DRIVES] = {0};
 
         if (disc_filename) {
-                printf("Opening disc '%s'\n", disc_filename);
+                printf("Opening floppy '%s'\n", disc_filename);
                 // FIXME: >1 disc
-                ofd = open(disc_filename, opt_write ? O_RDWR : O_RDONLY);
+                ofd = open(disc_filename, opt_readonly ? O_RDONLY : O_RDWR);
                 if (ofd < 0) {
-                        perror("Disc");
+                        perror("Floppy");
                         return 1;
                 }
 
                 fstat(ofd, &sb);
                 size_t disc_size = sb.st_size;
 
-                /* Discs are always _writable_ from the perspective of
-                 * the Mac, but by default data is a MAP_PRIVATE copy
-                 * and is not synchronised to the backing file.  If
-                 * opt_write, we use MAP_SHARED and open the file RW,
-                 * so writes persist to the disc image.
-                 */
                 disc_base = mmap(0, disc_size, PROT_READ | PROT_WRITE,
-                                 opt_write ? MAP_SHARED : MAP_PRIVATE,
+                                 opt_readonly ? MAP_PRIVATE : MAP_SHARED,
                                  ofd, 0);
                 if (disc_base == MAP_FAILED) {
-                        printf("Can't mmap disc!\n");
+                        printf("Can't mmap floppy!\n");
                         return 1;
                 }
-                printf("Disc mapped at %p, size %ld\n", (void *)disc_base, disc_size);
+                printf("Floppy mapped at %p, size %ld\n", (void *)disc_base, disc_size);
 
                 discs[0].base = disc_base;
-                discs[0].read_only = 0;         /* See above */
+                discs[0].read_only = opt_readonly;
                 discs[0].size = disc_size;
         }
 
@@ -280,23 +423,26 @@ int     main(int argc, char *argv[])
         SDL_Window *window = SDL_CreateWindow("umac",
                                               SDL_WINDOWPOS_UNDEFINED,
                                               SDL_WINDOWPOS_UNDEFINED,
-                                              DISP_WIDTH * DISP_SCALE,
-                                              DISP_HEIGHT * DISP_SCALE,
+                                              (int)(disp_width * disp_scale),
+                                              (int)(disp_height * disp_scale),
                                               0);
         if (!window) {
                 perror("SDL window");
                 return 1;
         }
 
-        static const int absmouse = 1;
-        if (!absmouse) {
+        if (!opt_absmouse) {
             SDL_SetWindowGrab(window, SDL_TRUE);
             SDL_SetRelativeMouseMode(SDL_TRUE);
         } else {
             SDL_ShowCursor(SDL_DISABLE);
         }
 
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+        if (disp_scale - (int)disp_scale != 0) {
+            SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+        } else {
+            SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
+        }
 
         renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
         if (!renderer) {
@@ -307,8 +453,8 @@ int     main(int argc, char *argv[])
         texture = SDL_CreateTexture(renderer,
                                     SDL_PIXELFORMAT_RGBA32,
                                     SDL_TEXTUREACCESS_STREAMING,
-                                    DISP_WIDTH,
-                                    DISP_HEIGHT);
+                                    disp_width,
+                                    disp_height);
         if (!texture) {
                 perror("SDL texture");
                 return 1;
@@ -380,8 +526,8 @@ int     main(int argc, char *argv[])
 
                         case SDL_MOUSEMOTION:
                                 send_mouse = 1;
-                                absmousex = event.motion.x / DISP_SCALE;
-                                absmousey = event.motion.y / DISP_SCALE;
+                                absmousex = (int)(event.motion.x / disp_scale);
+                                absmousey = (int)(event.motion.y / disp_scale);
                                 mousex = event.motion.xrel;
                                 mousey = -event.motion.yrel;
                                 break;
@@ -399,7 +545,7 @@ int     main(int argc, char *argv[])
                 }
 
                 if (send_mouse) {
-                    if(absmouse) {
+                    if (opt_absmouse) {
                         umac_absmouse(absmousex, absmousey, mouse_button);
                     } else {
                         umac_mouse(mousex, mousey, mouse_button);
@@ -420,23 +566,24 @@ int     main(int argc, char *argv[])
                 if (do_v_retrace) {
                         umac_vsync_event();
 
-                        copy_fb(framebuffer, ram_get_base() + umac_get_fb_offset());
+                        copy_fb(framebuffer, ram_get_base() + umac_get_fb_offset(),
+                                disp_width, disp_height);
 
 #if 0
         uint16_t *audioptr = (uint16_t*)((uint8_t*)ram_base + umac_get_audio_offset());
-        for(int i=0; i<DISP_HEIGHT; i++) {
+        for(int i=0; i<disp_height; i++) {
             int d = *audioptr++ & 0xff;
             for(int j=0; j<8; j++) {
                 if (d & (1 << j)) {
-                    uint32_t fbdata = framebuffer[j + i * DISP_WIDTH];
+                    uint32_t fbdata = framebuffer[j + i * disp_width];
                     fbdata = (fbdata & ~0xff) | ((d & (1 << j)) ? 0xff : 0);
-                    framebuffer[j + i * DISP_WIDTH] = fbdata;
+                    framebuffer[j + i * disp_width] = fbdata;
                 }
             }
         }
 #endif
                         SDL_UpdateTexture(texture, NULL, framebuffer,
-                                          DISP_WIDTH * sizeof (Uint32));
+                                          disp_width * sizeof (Uint32));
                         /* Scales texture up to window size */
                         SDL_RenderCopy(renderer, texture, NULL, NULL);
                         SDL_RenderPresent(renderer);

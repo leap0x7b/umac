@@ -36,6 +36,8 @@ void    umac_opt_disassemble(int enable);
 void    umac_mouse(int deltax, int deltay, int button);
 void    umac_absmouse(int x, int y, int button);
 void    umac_kbd_event(uint8_t scancode, int down);
+void    umac_configure(unsigned int ram_size, unsigned int disp_width,
+                       unsigned int disp_height);
 
 static inline void      umac_vsync_event(void)
 {
@@ -51,12 +53,19 @@ static inline void      umac_1hz_event(void)
 static inline unsigned int      umac_get_fb_offset(void)
 {
         /* FIXME: Implement VIA RA6/vid.pg2 */
-        return RAM_SIZE - ((DISP_WIDTH * DISP_HEIGHT / 8) + 0x380);
+        return umac_ram_size - ((umac_disp_width * umac_disp_height / 8) + 0x380);
 }
 
 #if ENABLE_AUDIO
-#define umac_get_audio_offset() (RAM_SIZE - 768)
-#define umac_get_audio_offset_end() (RAM_SIZE - 768 + 2 * 370)
+static inline unsigned int      umac_get_audio_offset(void)
+{
+        return umac_ram_size - 768;
+}
+
+static inline unsigned int      umac_get_audio_offset_end(void)
+{
+        return umac_ram_size - 768 + 2 * 370;
+}
 extern unsigned first_audio_sample;
 #define umac_get_first_audio_sample() (first_audio_sample)
 #define umac_reset_first_audio_sample() (first_audio_sample = 0, (void)0)

@@ -58,8 +58,9 @@ static const uint8_t sony_driver[] = {
 
 static int      rom_patch1(uint8_t *rom_base, int disp_width, int disp_height, int mem_size);
 #if !defined(UMAC_STANDALONE_PATCHER)
-int      rom_patch(uint8_t *rom_base) {
-        return rom_patch1(rom_base, DISP_WIDTH, DISP_HEIGHT, UMAC_MEMSIZE * 1024);
+int      rom_patch(uint8_t *rom_base, unsigned int disp_width,
+                   unsigned int disp_height, unsigned int ram_size) {
+        return rom_patch1(rom_base, disp_width, disp_height, ram_size);
 }
 #endif
 

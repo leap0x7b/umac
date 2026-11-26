@@ -29,6 +29,7 @@
 
 #include <inttypes.h>
 
-int      rom_patch(uint8_t *rom_base);
+int      rom_patch(uint8_t *rom_base, unsigned int disp_width,
+                   unsigned int disp_height, unsigned int ram_size);
 
 #endif

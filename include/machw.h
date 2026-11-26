@@ -34,6 +34,11 @@
 #define RAM_SIZE        (1024*UMAC_MEMSIZE)
 #define RAM_HIGH_ADDR   0x600000
 
+extern unsigned int umac_ram_size;
+extern unsigned int umac_ram_mask;
+extern unsigned int umac_disp_width;
+extern unsigned int umac_disp_height;
+
 #define PV_SONY_ADDR    0xc00069        /* Magic address for replacement driver PV ops */
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -80,7 +85,12 @@ extern int overlay;
  * involves a divide when an access is made off the end of memory.
  * But, that should never happen post-boot.
  */
-#define CLAMP_RAM_ADDR(x) ((x) >= RAM_SIZE ? (x) % RAM_SIZE : (x))
+static inline unsigned int clamp_ram_addr(unsigned int x)
+{
+        if (umac_ram_mask)
+                return x & umac_ram_mask;
+        return x >= umac_ram_size ? x % umac_ram_size : x;
+}
 /* Is the address (previously clamped with CLAMP_RAM_ADDR) the audio trap address? (last byte of audio data) */
 #define IS_RAM_AUDIO_TRAP(x) (x == umac_get_audio_offset() + 2 * 369)
 
