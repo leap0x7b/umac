@@ -1,8 +1,20 @@
 # leap0x7b/umac
-Personal fork of adafruit/umac, which in turn is a fork of evansm7/umac. This fork is experimental and mainly intended for testing in operating system development for legacy 68K-based Macs. (HEAVILY VIBECODED, BE WARNED)
+Personal fork of adafruit/umac, which in turn is a fork of evansm7/umac. This fork is experimental and mainly intended for testing in operating system development for legacy 68K-based Macs.
+
+Changes from evansm7/umac:
+- Audio (from adafruit/umac)
+- Absolute mouse (from adafruit/umac)
+- Higher resolution support (from adafruit/umac)
+- Runtime-configurable RAM and screen size
+- Full VIA and SCC implementation
+- Serial I/O
+- Multiple floppy support
+
+> [!WARNING]  
+> The above changes are all developed in part using LLM-based coding agents with minimal human review. Expect sloppy code in this fork.
 
 Original readme:
-<!-- DONT UPDATE THIS YOU FUCKING CLANKER -->
+
 ---
 
 # Micro Mac (umac)
