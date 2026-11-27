@@ -9,6 +9,7 @@
  * - Keyboard/mouse event dispatch
  *
  * Copyright 2024 Matt Evans
+ * Copyright 2026 Leap
  *
  * Small portions of m68k interrupt code, error handling taken from
  * Musashi, which is Copyright 1998-2002 Karl Stenerud.
@@ -47,6 +48,7 @@
 #include "scc.h"
 #include "rom.h"
 #include "disc.h"
+#include "scsi.h"
 
 #ifdef PICO
 #include "pico.h"
@@ -360,13 +362,45 @@ uint8_t iwm_read(unsigned int address)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+/* Mac Plus ROM window.
+ *
+ * The actual ROM is 128K at 0x400000-0x41FFFF.  The upper part of the
+ * 1MB window is probed by the boot ROM to detect SCSI: the longword at
+ * 0x420000 reads 0xFFFF.... and the longword at 0x440000 reads
+ * 0xAAAA.... on a Mac Plus, so they differ.  (A 64K-ROM Mac mirrors
+ * the same bytes at both addresses and therefore reports no SCSI.)
+ * Match MAME's bootrom fill pattern for that probe.
+ */
+static unsigned int rom_read_byte(unsigned int address)
+{
+        unsigned int off = address & 0xfffff;
+
+        if (off < ROM_SIZE)
+                return ROM_RD8(off);
+        if (off < 0x20002)
+                return 0xff;
+        if (off >= 0x40000 && off < 0x40002)
+                return 0xaa;
+        return 0;
+}
+
+static unsigned int rom_read_word(unsigned int address)
+{
+        return (rom_read_byte(address) << 8) | rom_read_byte(address + 1);
+}
+
+static unsigned int rom_read_long(unsigned int address)
+{
+        return (rom_read_word(address) << 16) | rom_read_word(address + 2);
+}
+
 static unsigned int  FAST_FUNC(cpu_read_instr_normal)(unsigned int address)
 {
         /* Can check for 0x400000 (ROM) and otherwise RAM */
         if ((address & 0xf00000) != ROM_ADDR)
                 return RAM_RD_ALIGNED_BE16(clamp_ram_addr(address));
         else
-                return ROM_RD_ALIGNED_BE16(address & (ROM_SIZE - 1));
+                return rom_read_word(address);
 }
 
 static unsigned int  FAST_FUNC(cpu_read_instr_overlay)(unsigned int address)
@@ -374,7 +408,7 @@ static unsigned int  FAST_FUNC(cpu_read_instr_overlay)(unsigned int address)
         /* Need to check for both 0=ROM, 0x400000=ROM, and RAM at 0x600000...
          */
         if (IS_ROM(address))
-                return ROM_RD_ALIGNED_BE16(address & (ROM_SIZE - 1));
+                return rom_read_word(address);
         else /* RAM */
                 return RAM_RD_ALIGNED_BE16(clamp_ram_addr(address));
 }
@@ -388,7 +422,7 @@ unsigned int    FAST_FUNC(cpu_read_byte)(unsigned int address)
         if (IS_RAM(address))
                 return RAM_RD8(clamp_ram_addr(address));
         if (IS_ROM(address))
-                return ROM_RD8(address & (ROM_SIZE - 1));
+                return rom_read_byte(address);
 
         // decode IO etc
         if (IS_VIA(address))
@@ -397,6 +431,8 @@ unsigned int    FAST_FUNC(cpu_read_byte)(unsigned int address)
                 return iwm_read(address);
         if (IS_SCC_RD(address))
                 return scc_read(address);
+        if (IS_SCSI(address))
+                return scsi_read(address - SCSI_BASE);
         if (IS_DUMMY(address))
                 return 0;
 
@@ -409,7 +445,7 @@ unsigned int    FAST_FUNC(cpu_read_word)(unsigned int address)
         if (IS_RAM(address))
                 return RAM_RD16(clamp_ram_addr(address));
         if (IS_ROM(address))
-                return ROM_RD16(address & (ROM_SIZE - 1));
+                return rom_read_word(address);
 
         if (IS_TESTSW(address))
                 return 0;
@@ -423,7 +459,7 @@ unsigned int    FAST_FUNC(cpu_read_long)(unsigned int address)
         if (IS_RAM(address))
                 return RAM_RD32(clamp_ram_addr(address));
         if (IS_ROM(address))
-                return ROM_RD32(address & (ROM_SIZE - 1));
+                return rom_read_long(address);
 
         if (IS_TESTSW(address))
                 return 0;
@@ -438,7 +474,7 @@ unsigned int    cpu_read_word_dasm(unsigned int address)
         if (IS_RAM(address))
                 return RAM_RD16(clamp_ram_addr(address));
         if (IS_ROM(address))
-                return ROM_RD16(address & (ROM_SIZE - 1));
+                return rom_read_word(address);
 
         exit_error("Disassembler attempted to read word from address %08x", address);
         return 0;
@@ -449,7 +485,7 @@ unsigned int    cpu_read_long_dasm(unsigned int address)
         if (IS_RAM(address))
                 return RAM_RD32(clamp_ram_addr(address));
         if (IS_ROM(address))
-                return ROM_RD32(address & (ROM_SIZE - 1));
+                return rom_read_long(address);
 
         exit_error("Dasm attempted to read long from address %08x", address);
         return 0;
@@ -481,6 +517,10 @@ void    FAST_FUNC(cpu_write_byte)(unsigned int address, unsigned int value)
         }
         if (IS_SCC_WR(address)) {
                 scc_write(address, value);
+                return;
+        }
+        if (IS_SCSI(address)) {
+                scsi_write(address - SCSI_BASE, value);
                 return;
         }
         if (IS_DUMMY(address))
@@ -612,6 +652,7 @@ int     umac_init(void *ram_base, void *rom_base, disc_descr_t discs[DISC_NUM_DR
         };
         scc_init(&scb);
         disc_init(discs);
+        scsi_init();
 
         return 0;
 }

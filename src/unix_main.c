@@ -5,6 +5,7 @@
  * display.
  *
  * Copyright 2024 Matt Evans
+ * Copyright 2026 Leap
  *
  * Permission is hereby granted, free of charge, to any person
  * obtaining a copy of this software and associated documentation files
@@ -47,6 +48,7 @@
 #include "umac.h"
 #include "machw.h"
 #include "disc.h"
+#include "scsi.h"
 #include "scc.h"
 #include "serial.h"
 
@@ -60,7 +62,8 @@ static void     print_help(char *n)
                "\t-r, --rom <rom path>\t\tDefault 'rom.bin'\n"
                "\t-W, --dumprom <rom dump path>\tDump ROM after patching\n"
                "\t-d, --floppy <disk path>\t\tFloppy image (repeatable)\n"
-               "\t-R, --readonly\t\t\tMake the disk read-only\n"
+               "\t-H, --scsi <disk path>\t\tSCSI disk image (repeatable, IDs from 0)\n"
+               "\t-R, --readonly\t\t\tMake the disks read-only\n"
                "\t-i, --trace\t\t\tDisassembled instruction trace\n"
                "\t-m, --mem <size>\t\tRAM size, maximum %d KB (default %d KB)\n"
                "\t-s, --screen <width>x<height>\tScreen size (default %dx%d)\n"
@@ -144,6 +147,7 @@ static int      parse_mouse_mode(const char *arg, int *absmouse)
 static const struct option long_options[] = {
         { "rom",      required_argument, NULL, 'r' },
         { "floppy",   required_argument, NULL, 'd' },
+        { "scsi",     required_argument, NULL, 'H' },
         { "dumprom",  required_argument, NULL, 'W' },
         { "readonly", no_argument,       NULL, 'R' },
         { "trace",    no_argument,       NULL, 'i' },
@@ -234,7 +238,9 @@ int     main(int argc, char *argv[])
         char *rom_dump_filename = NULL;
         char *ram_filename = "ram.bin";
         char *disc_filenames[DISC_NUM_DRIVES] = {0};
+        char *scsi_filenames[SCSI_NUM_IDS] = {0};
         int num_discs = 0;
+        int num_scsi = 0;
         char *serial_a = NULL;
         char *serial_b = NULL;
         int ofd;
@@ -251,7 +257,7 @@ int     main(int argc, char *argv[])
         ////////////////////////////////////////////////////////////////////////
         // Args
 
-        while ((ch = getopt_long(argc, argv, "r:d:W:ihRm:s:S:M:A:B:",
+        while ((ch = getopt_long(argc, argv, "r:d:H:W:ihRm:s:S:M:A:B:",
                                  long_options, &long_index)) != -1) {
                 switch (ch) {
                 case 'r':
@@ -269,6 +275,15 @@ int     main(int argc, char *argv[])
                                 return 1;
                         }
                         disc_filenames[num_discs++] = strdup(optarg);
+                        break;
+
+                case 'H':
+                        if (num_scsi >= SCSI_NUM_IDS - 1) {
+                                fprintf(stderr, "Too many SCSI images "
+                                        "(maximum %d)\n", SCSI_NUM_IDS - 1);
+                                return 1;
+                        }
+                        scsi_filenames[num_scsi++] = strdup(optarg);
                         break;
 
                 case 'R':
@@ -417,6 +432,7 @@ int     main(int argc, char *argv[])
         printf("RAM mapped at %p, size %u\n", (void *)ram_base, ram_size);
 
         disc_descr_t discs[DISC_NUM_DRIVES] = {0};
+        disc_descr_t scsi_discs[SCSI_NUM_IDS] = {0};
 
         for (int i = 0; i < num_discs; i++) {
                 printf("Opening floppy %d '%s'\n", i, disc_filenames[i]);
@@ -443,6 +459,33 @@ int     main(int argc, char *argv[])
                 discs[i].base = disc_base;
                 discs[i].read_only = opt_readonly;
                 discs[i].size = disc_size;
+        }
+
+        for (int i = 0; i < num_scsi; i++) {
+                printf("Opening SCSI disk %d '%s'\n", i, scsi_filenames[i]);
+                ofd = open(scsi_filenames[i],
+                           opt_readonly ? O_RDONLY : O_RDWR);
+                if (ofd < 0) {
+                        perror("SCSI disk");
+                        return 1;
+                }
+
+                fstat(ofd, &sb);
+                size_t disc_size = sb.st_size;
+
+                disc_base = mmap(0, disc_size, PROT_READ | PROT_WRITE,
+                                 opt_readonly ? MAP_PRIVATE : MAP_SHARED,
+                                 ofd, 0);
+                if (disc_base == MAP_FAILED) {
+                        printf("Can't mmap SCSI disk!\n");
+                        return 1;
+                }
+                printf("SCSI disk mapped at %p, size %ld\n",
+                       (void *)disc_base, disc_size);
+
+                scsi_discs[i].base = disc_base;
+                scsi_discs[i].read_only = opt_readonly;
+                scsi_discs[i].size = disc_size;
         }
 
         ////////////////////////////////////////////////////////////////////////
@@ -522,6 +565,12 @@ int     main(int argc, char *argv[])
         // Emulator init
 
         umac_init(ram_base, rom_base, discs);
+        for (int i = 0; i < num_scsi; i++) {
+                if (scsi_attach(i, &scsi_discs[i]) < 0) {
+                        fprintf(stderr, "Failed to attach SCSI disk %d\n", i);
+                        return 1;
+                }
+        }
         umac_opt_disassemble(opt_disassemble);
 
         scc_set_tx_callback(serial_tx);

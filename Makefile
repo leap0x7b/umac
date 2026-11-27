@@ -3,6 +3,7 @@
 # Builds Musashi as submodule, unix_main as SDL2 test application.
 #
 # Copyright 2024 Matt Evans
+# Copyright 2026 Leap
 #
 # Permission is hereby granted, free of charge, to any person
 # obtaining a copy of this software and associated documentation files

@@ -9,6 +9,7 @@ Changes from evansm7/umac:
 - Full VIA and SCC implementation
 - Serial I/O
 - Multiple floppy support
+- SCSI support
 
 > [!WARNING]  
 > The above changes are all developed in part using LLM-based coding agents with minimal human review. Expect sloppy code in this fork.

@@ -1,6 +1,7 @@
 /* umac VIA emulation
  *
  * Copyright 2024 Matt Evans
+ * Copyright 2026 Leap
  *
  * Permission is hereby granted, free of charge, to any person
  * obtaining a copy of this software and associated documentation files
@@ -535,7 +536,7 @@ static uint8_t via_input_pb(void)
 
 static void via_assess_irq(void)
 {
-        int irq = (ifr & ier & 0x7f) != 0;
+        int irq = (ifr & ier & (0x7f & ~VIA_IRQ_T2)) != 0;
 
         if (irq != irq_status) {
                 irq_status = irq;
