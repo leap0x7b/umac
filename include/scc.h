@@ -25,18 +25,37 @@
 #ifndef SCC_H
 #define SCC_H
 
+#include <stdint.h>
+
 /* Callbacks for various SCC events: */
 struct scc_cb {
         void (*irq_set)(int status);
+        /* A byte was transmitted on a channel (0 = A, 1 = B). */
+        void (*tx)(int channel, uint8_t data);
+        /* Modem control outputs. */
+        void (*rts)(int channel, int state);
+        void (*dtr)(int channel, int state);
 };
 
 void    scc_init(struct scc_cb *cb);
+void    scc_reset(void);
 void    scc_write(unsigned int address, uint8_t data);
 uint8_t scc_read(unsigned int address);
-/* Set a new state for the DCD pins: */
+
+/* Advance by CPU cycles (the SCC RTxC clock is derived internally). */
+void    scc_tick(int cpu_cycles);
+
+/* Set a new state for the DCD pins (1 = carrier detected / pin asserted). */
 void    scc_set_dcd(int a, int b);
-/* check if scc master interrupt is enabled */
-int scc_get_mie();
+/* Set a new state for the CTS pins (1 = clear to send). */
+void    scc_set_cts(int a, int b);
+/* Deliver a received byte to a channel (0 = A, 1 = B). */
+void    scc_rx(int channel, uint8_t data);
+/* Deliver a received byte together with RR1 error/status bits. */
+void    scc_rx_status(int channel, uint8_t data, uint8_t status);
+/* Check if the SCC master interrupt is enabled. */
+int     scc_get_mie(void);
+/* Interrupt acknowledge; returns the vector in RR2 (or -1). */
+int     scc_irq_ack(void);
 
 #endif
-

@@ -193,7 +193,8 @@ static void     via_rb_changed(uint8_t val)
 
 static uint8_t  via_ra_in(void)
 {
-        return 0;
+        /* A7 is the SCC wait/request line: high means no request pending. */
+        return 0x81;
 }
 
 // Quadrature bits read from B[5:4] (Y=5, X=4)
@@ -675,15 +676,13 @@ void    umac_mouse(int deltax, int deltay, int button)
 {
     if (!scc_get_mie()) return;
         if(deltax) {
-            int16_t temp_h = RAM_RD16(RawMouse_h) + deltax;
+            int16_t temp_h = RAM_RD16(MTemp_h) + deltax;
             RAM_WR16(MTemp_h, temp_h);
-            RAM_WR16(RawMouse_h, temp_h);
         }
 
         if (deltay) {
-            int16_t temp_v = RAM_RD16(RawMouse_v) - deltay;
+            int16_t temp_v = RAM_RD16(MTemp_v) - deltay;
             RAM_WR16(MTemp_v, temp_v);
-            RAM_WR16(RawMouse_v, temp_v);
         }
 
         if(deltax || deltay) {
@@ -696,17 +695,19 @@ void    umac_mouse(int deltax, int deltay, int button)
 void    umac_reset(void)
 {
         overlay = 1;
+        via_reset();
+        scc_reset();
         m68k_pulse_reset();
 }
 
 /* Called by the disc code when an eject op happens. */
 void    umac_disc_ejected(void)
 {
-#ifdef SIM
+/*#ifdef SIM
         exit(1);
 #else
         umac_reset();
-#endif
+#endif*/
 }
 
 /* Run the emulator for about a frame.
@@ -725,6 +726,7 @@ int     umac_loop(void)
 
         // Device polling
         via_tick(used_cycles);
+        scc_tick(used_cycles);
         kbd_check_work();
 
 	return sim_done;

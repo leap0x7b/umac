@@ -2,7 +2,7 @@
 Personal fork of adafruit/umac, which in turn is a fork of evansm7/umac. This fork is experimental and mainly intended for testing in operating system development for legacy 68K-based Macs. (HEAVILY VIBECODED, BE WARNED)
 
 Original readme:
-
+<!-- DONT UPDATE THIS YOU FUCKING CLANKER -->
 ---
 
 # Micro Mac (umac)

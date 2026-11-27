@@ -132,6 +132,7 @@ typedef struct sony_drive_info {
 	int num;			// Drive number
 	uint8_t *data;          // If non-zero, direct mapping of block data
         unsigned int size;
+	int disk_present;	// Flag: media is inserted
 	int to_be_mounted;	// Flag: drive must be mounted in accRun
 	int read_only;		// Flag: force write protection
 	uint32_t status;	// Mac address of drive status record
@@ -160,16 +161,23 @@ static sony_drinfo_t *get_drive_info(int num)
  *  Initialization
  */
 
+static int sony_media_present(const sony_drinfo_t *info)
+{
+        return info->data != NULL || info->size != 0 ||
+               info->op_read != NULL || info->op_write != NULL;
+}
+
 void SonyInit(disc_descr_t discs[DISC_NUM_DRIVES])
 {
         drives[0].num = 0;
-        drives[0].to_be_mounted = 1;
         drives[0].read_only = discs[0].read_only;
         drives[0].data = discs[0].base;
         drives[0].size = discs[0].size;
         drives[0].op_ctx = discs[0].op_ctx;
         drives[0].op_read = discs[0].op_read;
         drives[0].op_write = discs[0].op_write;
+        drives[0].disk_present = sony_media_present(&drives[0]);
+        drives[0].to_be_mounted = drives[0].disk_present;
         // FIXME: Disc 2
 }
 
@@ -253,10 +261,17 @@ int16_t SonyOpen(uint32_t pb, uint32_t dce, uint32_t status)
         //WriteMacInt8(info->status + dsTwoMegFmt, 0xff);	// 1.44MB (0 = 720K)
 
         // If disk in drive...
-        WriteMacInt8(info->status + dsDiskInPlace, 1);	// Inserted removable disk
-        WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0xff : 0);
-        DDBG(" disk inserted, flagging for mount\n");
-        info->to_be_mounted = 1;
+        if (info->disk_present) {
+                WriteMacInt8(info->status + dsDiskInPlace, 1);	// Inserted removable disk
+                WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0xff : 0);
+                info->to_be_mounted = 1;
+                DDBG(" disk inserted, flagging for mount\n");
+        } else {
+                WriteMacInt8(info->status + dsDiskInPlace, 0);	// No disk
+                WriteMacInt8(info->status + dsWriteProt, 0);
+                info->to_be_mounted = 0;
+                DDBG(" no disk inserted\n");
+        }
 
         // Original code ddded drive to drive queue here (invoked trap
         // to AddDrive), but our driver does this after this PV call returns.
@@ -409,7 +424,21 @@ int16_t SonyControl(uint32_t pb, uint32_t dce)
 			if (ReadMacInt8(info->status + dsDiskInPlace) > 0) {
                                 DERR("DISC: EJECT\n");
 //				SysEject(info->fh);
-				WriteMacInt8(info->status + dsDiskInPlace, 0);
+
+                                /* Actually remove the media from the
+                                 * drive.  The drive itself stays installed,
+                                 * but reports "no disk" from now on.
+                                 */
+                                info->disk_present = 0;
+                                info->to_be_mounted = 0;
+                                info->data = NULL;
+                                info->size = 0;
+                                info->op_ctx = NULL;
+                                info->op_read = NULL;
+                                info->op_write = NULL;
+
+                                WriteMacInt8(info->status + dsDiskInPlace, 0);
+                                WriteMacInt8(info->status + dsWriteProt, 0);
 
                                 umac_disc_ejected();
 			}
