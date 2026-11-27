@@ -12,6 +12,8 @@
 
 #define SONY_REF_NUM            -5
 #define SONY_STATUS_SIZE        30
+#define SONY_ICON_SIZE          258
+#define SONY_NUM_DRIVES         2       /* Keep in sync with DISC_NUM_DRIVES */
 
         .org 0
         .globl _start
@@ -35,7 +37,7 @@ open:
         // Open()
         // Allocate drive status block and pass to Open routine:
         movem.l %a0-%a1, -(%sp)
-        move.b  #SONY_STATUS_SIZE, %d0
+        move.w  #(SONY_STATUS_SIZE * SONY_NUM_DRIVES + SONY_ICON_SIZE * 2), %d0
         .word   0xa71e                          // NewPtrSysClear
         move.l  %a0, %a2
         movem.l (%sp)+, %a0-%a1
@@ -45,12 +47,17 @@ open:
         move.l  (faulting_address), %a3
         move.b  #0, (%a3)                       // Fault! Open: op 0
 
-        // FIXME: Support variable number of drives
-        // Now add the drive:
+        // Add both drive queue entries.  The status records are
+        // contiguous, SONY_STATUS_SIZE bytes apart.
         move.l  #(0x00010000 + (0xffff & SONY_REF_NUM)), %d0
         move.l  %a2, %a0
         add.l   #6, %a0
-        .word   0xa04e                          // AddDrive
+        .word   0xa04e                          // AddDrive, drive 1
+
+        move.l  #(0x00020000 + (0xffff & SONY_REF_NUM)), %d0
+        move.l  %a2, %a0
+        add.l   #(6 + SONY_STATUS_SIZE), %a0
+        .word   0xa04e                          // AddDrive, drive 2
 1:      rts
 2:      moveq   #-23, %d0
         rts
@@ -65,7 +72,23 @@ control:
         // Control()
         move.l  (faulting_address), %a2
         move.b  #2, (%a2)                       // Control: op 2
-        cmp.w   #1, 0x1a(%a0)
+
+        // For accRun (csCode 65), a positive host return is the
+        // drive number of newly inserted media.  Post a disk event
+        // so the Finder mounts it.
+        cmp.w   #65, 0x1a(%a0)
+        bne.b   1f
+        tst.w   %d0
+        ble.b   1f
+        movem.l %d0-%d1/%a0, -(%sp)
+        move.w  %d0, %d1
+        ext.l   %d1
+        movea.l #7, %a0                         // diskEvt
+        move.l  %d1, %d0                        // event message = drive num
+        .word   0xa02f                          // PostEvent
+        movem.l (%sp)+, %d0-%d1/%a0
+        moveq   #0, %d0
+1:      cmp.w   #1, 0x1a(%a0)
         bne.b   IOReturn
         rts
 

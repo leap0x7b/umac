@@ -126,6 +126,33 @@ int     disc_pv_hook(uint8_t opcode)
 
 #include "b2_macos_util.h"
 
+#define SONY_STATUS_SIZE        30      /* Keep in sync with sonydrv.S */
+#define SONY_ICON_SIZE          258
+
+/* Floppy drive/media icon, from Basilisk II (GPLv2). */
+static const uint8_t sony_floppy_icon[SONY_ICON_SIZE] = {
+        0x7f, 0xff, 0xff, 0xf8, 0x81, 0x00, 0x01, 0x04, 0x81, 0x00, 0x71, 0x02, 0x81, 0x00, 0x89, 0x01,
+        0x81, 0x00, 0x89, 0x01, 0x81, 0x00, 0x89, 0x01, 0x81, 0x00, 0x89, 0x01, 0x81, 0x00, 0x89, 0x01,
+        0x81, 0x00, 0x71, 0x01, 0x81, 0x00, 0x01, 0x01, 0x80, 0xff, 0xfe, 0x01, 0x80, 0x00, 0x00, 0x01,
+        0x80, 0x00, 0x00, 0x01, 0x80, 0x00, 0x00, 0x01, 0x80, 0x00, 0x00, 0x01, 0x80, 0x00, 0x00, 0x01,
+        0x80, 0x00, 0x00, 0x01, 0x80, 0x00, 0x00, 0x01, 0x87, 0xff, 0xff, 0xe1, 0x88, 0x00, 0x00, 0x11,
+        0x88, 0x00, 0x00, 0x11, 0x88, 0x00, 0x00, 0x11, 0x88, 0x00, 0x00, 0x11, 0x88, 0x00, 0x00, 0x11,
+        0x88, 0x00, 0x00, 0x11, 0x88, 0x00, 0x00, 0x11, 0x88, 0x00, 0x00, 0x11, 0x88, 0x00, 0x00, 0x11,
+        0x88, 0x00, 0x00, 0x11, 0x88, 0x00, 0x00, 0x11, 0x88, 0x00, 0x00, 0x11, 0x7f, 0xff, 0xff, 0xfe,
+        0x7f, 0xff, 0xff, 0xf8, 0xff, 0xff, 0xff, 0xfc, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0xff, 0xff, 0xfe,
+        0x00, 0x00
+};
+
+static uint32_t sony_drive_icon_addr;
+static uint32_t sony_disk_icon_addr;
+
 
 // Struct for each drive
 typedef struct sony_drive_info {
@@ -134,6 +161,7 @@ typedef struct sony_drive_info {
         unsigned int size;
 	int disk_present;	// Flag: media is inserted
 	int to_be_mounted;	// Flag: drive must be mounted in accRun
+	uint32_t mount_at_tick;	// Earliest Ticks value for a mount event
 	int read_only;		// Flag: force write protection
 	uint32_t status;	// Mac address of drive status record
 	void *op_ctx;
@@ -169,16 +197,87 @@ static int sony_media_present(const sony_drinfo_t *info)
 
 void SonyInit(disc_descr_t discs[DISC_NUM_DRIVES])
 {
-        drives[0].num = 0;
-        drives[0].read_only = discs[0].read_only;
-        drives[0].data = discs[0].base;
-        drives[0].size = discs[0].size;
-        drives[0].op_ctx = discs[0].op_ctx;
-        drives[0].op_read = discs[0].op_read;
-        drives[0].op_write = discs[0].op_write;
-        drives[0].disk_present = sony_media_present(&drives[0]);
-        drives[0].to_be_mounted = drives[0].disk_present;
-        // FIXME: Disc 2
+        for (int i = 0; i < DISC_NUM_DRIVES; i++) {
+                drives[i].num = 0;
+                drives[i].read_only = discs[i].read_only;
+                drives[i].data = discs[i].base;
+                drives[i].size = discs[i].size;
+                drives[i].op_ctx = discs[i].op_ctx;
+                drives[i].op_read = discs[i].op_read;
+                drives[i].op_write = discs[i].op_write;
+                drives[i].disk_present = sony_media_present(&drives[i]);
+                drives[i].to_be_mounted = 0;
+                drives[i].mount_at_tick = 0;
+        }
+}
+
+int disc_get_num_drives(void)
+{
+        return DISC_NUM_DRIVES;
+}
+
+int disc_is_inserted(int drive)
+{
+        if (drive < 0 || drive >= DISC_NUM_DRIVES)
+                return 0;
+        return drives[drive].disk_present;
+}
+
+int disc_insert(int drive, const disc_descr_t *disc)
+{
+        sony_drinfo_t *info;
+
+        if (drive < 0 || drive >= DISC_NUM_DRIVES || !disc)
+                return -1;
+        info = &drives[drive];
+        if (info->disk_present)
+                return -1;
+
+        info->data = disc->base;
+        info->size = disc->size;
+        info->read_only = disc->read_only;
+        info->op_ctx = disc->op_ctx;
+        info->op_read = disc->op_read;
+        info->op_write = disc->op_write;
+        info->disk_present = sony_media_present(info);
+        if (!info->disk_present) {
+                info->data = NULL;
+                info->size = 0;
+                return -1;
+        }
+
+        /* The Sony driver's accRun notices this and posts a disk event. */
+        info->to_be_mounted = 1;
+        info->mount_at_tick = ReadMacInt32(0x16a);
+
+        if (info->status) {
+                WriteMacInt8(info->status + dsWriteProt,
+                             info->read_only ? 0xff : 0);
+        }
+        return 0;
+}
+
+int disc_eject(int drive)
+{
+        sony_drinfo_t *info;
+
+        if (drive < 0 || drive >= DISC_NUM_DRIVES)
+                return -1;
+        info = &drives[drive];
+
+        info->disk_present = 0;
+        info->to_be_mounted = 0;
+        info->data = NULL;
+        info->size = 0;
+        info->op_ctx = NULL;
+        info->op_read = NULL;
+        info->op_write = NULL;
+
+        if (info->status) {
+                WriteMacInt8(info->status + dsDiskInPlace, 0);
+                WriteMacInt8(info->status + dsWriteProt, 0);
+        }
+        return 0;
 }
 
 /*
@@ -235,47 +334,54 @@ int16_t SonyOpen(uint32_t pb, uint32_t dce, uint32_t status)
 	set_dsk_err(0);
 
 	// Install drives
-        //for (int drnum = 0; drnum < NUM_DRIVES; drnum++) {
-        const int drnum = 0;
-        sony_drinfo_t *info = &drives[drnum];
+        for (int i = 0; i < DISC_NUM_DRIVES; i++) {
+                sony_drinfo_t *info = &drives[i];
 
-        info->num = FindFreeDriveNumber(1); // ? 1 for internal, 2 for external
-        info->to_be_mounted = 0;
-
-        // Original code allocated drive status record here (invoked
-        // trap to NewPtrSysClear), but our driver does this instead
-        // (it's passed in via status parameter), to avoid having to
-        // implement invocation of 68K traps/upcalls from sim env.
-        info->status = status;
-        DDBG(" DrvSts at %08x\n", info->status);
-
-        // Set up drive status
-        // ME: do 800K, double sided (see IM)
-        WriteMacInt16(info->status + dsQType, sony);
-        WriteMacInt8(info->status + dsInstalled, 1);
-        WriteMacInt8(info->status + dsSides, 0xff); // 2 sides
-        WriteMacInt8(info->status + dsTwoSideFmt, 0xff); //
-        //WriteMacInt8(info->status + dsNewIntf, 0xff);
-        WriteMacInt8(info->status + dsMFMDrive, 0);	// 0 = 400/800K GCR drive)
-        WriteMacInt8(info->status + dsMFMDisk, 0);
-        //WriteMacInt8(info->status + dsTwoMegFmt, 0xff);	// 1.44MB (0 = 720K)
-
-        // If disk in drive...
-        if (info->disk_present) {
-                WriteMacInt8(info->status + dsDiskInPlace, 1);	// Inserted removable disk
-                WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0xff : 0);
-                info->to_be_mounted = 1;
-                DDBG(" disk inserted, flagging for mount\n");
-        } else {
-                WriteMacInt8(info->status + dsDiskInPlace, 0);	// No disk
-                WriteMacInt8(info->status + dsWriteProt, 0);
+                info->num = i + 1;      // 1 = internal, 2 = external
                 info->to_be_mounted = 0;
-                DDBG(" no disk inserted\n");
+                info->status = status + (i * SONY_STATUS_SIZE);
+                DDBG(" Drv %d Sts at %08x\n", info->num, info->status);
+
+                // Set up drive status
+                // ME: do 800K, double sided (see IM)
+                WriteMacInt16(info->status + dsQType, sony);
+                WriteMacInt8(info->status + dsInstalled, 1);
+                WriteMacInt8(info->status + dsSides, 0xff); // 2 sides
+                WriteMacInt8(info->status + dsTwoSideFmt, 0xff); //
+                //WriteMacInt8(info->status + dsNewIntf, 0xff);
+                WriteMacInt8(info->status + dsMFMDrive, 0);	// 0 = 400/800K GCR drive)
+                WriteMacInt8(info->status + dsMFMDisk, 0);
+                //WriteMacInt8(info->status + dsTwoMegFmt, 0xff);	// 1.44MB (0 = 720K)
+
+                if (info->disk_present) {
+                        WriteMacInt8(info->status + dsDiskInPlace, 1);	// Inserted removable disk
+                        WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0xff : 0);
+                        info->to_be_mounted = (i > 0);
+                        if (info->to_be_mounted)
+                                info->mount_at_tick =
+                                        ReadMacInt32(0x16a) + 120;
+                        DDBG(" disk inserted\n");
+                } else {
+                        WriteMacInt8(info->status + dsDiskInPlace, 0);	// No disk
+                        WriteMacInt8(info->status + dsWriteProt, 0);
+                        DDBG(" no disk inserted\n");
+                }
         }
 
-        // Original code ddded drive to drive queue here (invoked trap
-        // to AddDrive), but our driver does this after this PV call returns.
-        // FIXME: In future return a bitmap of drives to add.
+        // Icons live after the drive status records in the same block.
+        uint32_t icon_base = status +
+                             (DISC_NUM_DRIVES * SONY_STATUS_SIZE);
+        uint8_t *icon_host = Mac2HostAddr(icon_base);
+
+        memcpy(icon_host, sony_floppy_icon, SONY_ICON_SIZE);
+        memcpy(icon_host + SONY_ICON_SIZE, sony_floppy_icon,
+               SONY_ICON_SIZE);
+        sony_drive_icon_addr = icon_base;
+        sony_disk_icon_addr = icon_base + SONY_ICON_SIZE;
+
+        // Original code added drive queue entries here (invoked trap
+        // to AddDrive), but our driver does this after this PV call
+        // returns, one entry per drive status record.
         (void)pb;
 
         return noErr;
@@ -383,14 +489,24 @@ int16_t SonyControl(uint32_t pb, uint32_t dce)
 		case 9:		// Track cache control (ignore, assume that host OS does the caching)
 			return set_dsk_err(noErr);
 
-                case 65: {	// Periodic action (accRun, "insert" disks on startup)
-                        static int complained_yet = 0;
-                        if (!complained_yet) {
-                                DERR("SonyControl:accRun: Not supported!\n");
-                                complained_yet = 1;
+                case 65: {	// Periodic action (accRun)
+                        for (int i = 0; i < DISC_NUM_DRIVES; i++) {
+                                sony_drinfo_t *info = &drives[i];
+
+                                if (!info->disk_present || !info->to_be_mounted)
+                                        continue;
+                                if ((uint32_t)ReadMacInt32(0x16a) <
+                                    info->mount_at_tick)
+                                        continue;
+
+                                info->to_be_mounted = 0;
+                                WriteMacInt8(info->status + dsDiskInPlace, 1);
+                                WriteMacInt8(info->status + dsWriteProt,
+                                             info->read_only ? 0xff : 0);
+                                DDBG(" mount drive %d\n", info->num);
+                                set_dsk_err(noErr);
+                                return info->num;
                         }
-                        // The original emulation code hooked this to mount_mountable_volumes,
-                        // which called back to PostEvent(diskEvent).
 			return set_dsk_err(-1);
                 }
 	}
@@ -446,15 +562,20 @@ int16_t SonyControl(uint32_t pb, uint32_t dce)
 
 		case 8:			// Set tag buffer (ignore, not supported)
 			break;
-#ifdef FUTURE_EXTRA_STUFF
 		case 21:		// Get drive icon
-			WriteMacInt32(pb + csParam, SonyDriveIconAddr);
+			if (sony_drive_icon_addr)
+				WriteMacInt32(pb + csParam, sony_drive_icon_addr);
+			else
+				err = controlErr;
 			break;
 
 		case 22:		// Get disk icon
-			WriteMacInt32(pb + csParam, SonyDiskIconAddr);
+			if (sony_disk_icon_addr)
+				WriteMacInt32(pb + csParam, sony_disk_icon_addr);
+			else
+				err = controlErr;
 			break;
-#endif
+
 		case 23:		// Get drive info
 			if (info->num == 1) {
 				WriteMacInt32(pb + csParam, 0x0004);	// Internal SuperDrive
@@ -463,27 +584,39 @@ int16_t SonyControl(uint32_t pb, uint32_t dce)
 			}
 			break;
 
-#ifdef FUTURE_EXTRA_STUFF
-		case 0x4350:	// Enable/disable retries ('CP') (not supported)
+		case 0x4350:	// Enable/disable retries ('CP')
+			// Host-side image I/O is already reliable; accept the request.
 			break;
 
-		case 0x4744:	// Get raw track data ('GD') (not supported)
+		case 0x4744:	// Get raw track data ('GD')
+			// Sector-mapped images don't have flux-level track data.
+			err = controlErr;
 			break;
 
-		case 0x5343:	// Format and write to disk ('SC') in one pass, used by DiskCopy to speed things up
-			if (!ReadMacInt8(info->status + dsDiskInPlace)) {
+		case 0x5343:	// Format and write to disk ('SC') in one pass
+			if (ReadMacInt8(info->status + dsDiskInPlace) <= 0) {
 				err = offLinErr;
 			} else if (info->read_only) {
 				err = wPrErr;
+			} else if (info->size) {
+				// The disk is already formatted; write the complete
+				// sector image in one operation.
+				uint8_t *data = Mac2HostAddr(
+					ReadMacInt32(pb + csParam + 2));
+
+				if (info->data) {
+					memcpy(info->data, data, info->size);
+				} else if (info->op_write) {
+					if (info->op_write(info->op_ctx, data, 0,
+							   info->size) < 0)
+						err = writErr;
+				} else {
+					err = offLinErr;
+				}
 			} else {
-				// Assume that the disk is already formatted and only write the data
-				void *data = Mac2HostAddr(ReadMacInt32(pb + csParam + 2));
-				size_t actual = Sys_write(info->fh, data, 0, 2880*512);
-				if (actual != 2880*512)
-					err = writErr;
+				err = offLinErr;
 			}
 			break;
-#endif
 		default:
 			DERR("WARNING: Unknown SonyControl(%d)\n", code);
 			err = controlErr;
@@ -539,17 +672,19 @@ int16_t SonyStatus(uint32_t pb, uint32_t dce)
 			WriteMacInt32(pb + csParam, 0xfe);
                         //ReadMacInt32(info->status + dsMFMDrive) & 0xffffff00 | 0xfe);	// 0xfe = SWIM2 controller
 			break;
-#ifdef FUTURE_EXTRA_STUFF
-		case 0x4350:	// Measure disk speed at a given track ('CP') (not supported)
+		case 0x4350:	// Measure disk speed at a given track ('CP')
+			// The host image has no rotational timing to measure.
 			break;
 
-		case 0x4456:	// Duplicator (DiskCopy) version supported ('DV'), enables the 'SC' control code above
-			WriteMacInt16(pb + csParam, 0x0410);	// Version 4.1 and later
+		case 0x4456:	// Duplicator (DiskCopy) version supported ('DV')
+			WriteMacInt16(pb + csParam, 0x0410);	// Version 4.1+
 			break;
 
-		case 0x5250:	// Get floppy info record ('RP') (not supported)
+		case 0x5250:	// Get floppy info record ('RP')
+			// Not meaningful for sector-mapped images; report that
+			// the call is unsupported rather than returning garbage.
+			err = statusErr;
 			break;
-#endif
 		case 0x5343:	// Get address header format byte ('SC')
 			WriteMacInt8(pb + csParam, 0x02);	// 500 kbit/s (HD) MFM
 			break;

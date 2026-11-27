@@ -59,7 +59,7 @@ static void     print_help(char *n)
         printf("Syntax: %s <options>\n"
                "\t-r, --rom <rom path>\t\tDefault 'rom.bin'\n"
                "\t-W, --dumprom <rom dump path>\tDump ROM after patching\n"
-               "\t-d, --floppy <disk path>\n"
+               "\t-d, --floppy <disk path>\t\tFloppy image (repeatable)\n"
                "\t-R, --readonly\t\t\tMake the disk read-only\n"
                "\t-i, --trace\t\t\tDisassembled instruction trace\n"
                "\t-m, --mem <size>\t\tRAM size, maximum %d KB (default %d KB)\n"
@@ -233,7 +233,8 @@ int     main(int argc, char *argv[])
         char *rom_filename = "rom.bin";
         char *rom_dump_filename = NULL;
         char *ram_filename = "ram.bin";
-        char *disc_filename = NULL;
+        char *disc_filenames[DISC_NUM_DRIVES] = {0};
+        int num_discs = 0;
         char *serial_a = NULL;
         char *serial_b = NULL;
         int ofd;
@@ -262,7 +263,12 @@ int     main(int argc, char *argv[])
                         break;
 
                 case 'd':
-                        disc_filename = strdup(optarg);
+                        if (num_discs >= DISC_NUM_DRIVES) {
+                                fprintf(stderr, "Too many floppy images "
+                                        "(maximum %d)\n", DISC_NUM_DRIVES);
+                                return 1;
+                        }
+                        disc_filenames[num_discs++] = strdup(optarg);
                         break;
 
                 case 'R':
@@ -412,10 +418,10 @@ int     main(int argc, char *argv[])
 
         disc_descr_t discs[DISC_NUM_DRIVES] = {0};
 
-        if (disc_filename) {
-                printf("Opening floppy '%s'\n", disc_filename);
-                // FIXME: >1 disc
-                ofd = open(disc_filename, opt_readonly ? O_RDONLY : O_RDWR);
+        for (int i = 0; i < num_discs; i++) {
+                printf("Opening floppy %d '%s'\n", i, disc_filenames[i]);
+                ofd = open(disc_filenames[i],
+                           opt_readonly ? O_RDONLY : O_RDWR);
                 if (ofd < 0) {
                         perror("Floppy");
                         return 1;
@@ -431,11 +437,12 @@ int     main(int argc, char *argv[])
                         printf("Can't mmap floppy!\n");
                         return 1;
                 }
-                printf("Floppy mapped at %p, size %ld\n", (void *)disc_base, disc_size);
+                printf("Floppy mapped at %p, size %ld\n",
+                       (void *)disc_base, disc_size);
 
-                discs[0].base = disc_base;
-                discs[0].read_only = opt_readonly;
-                discs[0].size = disc_size;
+                discs[i].base = disc_base;
+                discs[i].read_only = opt_readonly;
+                discs[i].size = disc_size;
         }
 
         ////////////////////////////////////////////////////////////////////////

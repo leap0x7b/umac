@@ -48,5 +48,9 @@ typedef struct {
  */
 void    disc_init(disc_descr_t discs[DISC_NUM_DRIVES]);
 int     disc_pv_hook(uint8_t opcode);
+int     disc_insert(int drive, const disc_descr_t *disc);
+int     disc_eject(int drive);
+int     disc_is_inserted(int drive);
+int     disc_get_num_drives(void);
 
 #endif
