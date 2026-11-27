@@ -28,6 +28,7 @@
 DEBUG ?= 0
 MEMSIZE ?= 512
 ENABLE_AUDIO ?= 1
+OPT ?= -O2
 
 SOURCES = $(wildcard src/*.c)
 
@@ -46,7 +47,7 @@ LIBS = $(SDL_LIBS) -lm
 INCLUDEFLAGS = -Iinclude/ -I$(MUSASHI) $(SDL_CFLAGS) -DMUSASHI_CNF=\"../include/m68kconf.h\"
 INCLUDEFLAGS += -DENABLE_DASM=1
 INCLUDEFLAGS += -DUMAC_MEMSIZE=$(MEMSIZE)
-CFLAGS = $(INCLUDEFLAGS) -Wall -Wextra -pedantic -DSIM
+CFLAGS = $(INCLUDEFLAGS) $(OPT) -Wall -Wextra -pedantic -DSIM
 
 ifeq ($(DEBUG),1)
 	CFLAGS += -Og -g -ggdb -DDEBUG

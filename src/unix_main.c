@@ -547,7 +547,7 @@ int     main(int argc, char *argv[])
                 int send_mouse = 0;
                 static int absmousex, absmousey;
                 serial_poll();
-                if (SDL_PollEvent(&event)) {
+                while (SDL_PollEvent(&event)) {
                         switch (event.type) {
                         case SDL_QUIT:
                                 done = 1;
@@ -566,8 +566,8 @@ int     main(int argc, char *argv[])
                                 send_mouse = 1;
                                 absmousex = (int)(event.motion.x / disp_scale);
                                 absmousey = (int)(event.motion.y / disp_scale);
-                                mousex = event.motion.xrel;
-                                mousey = -event.motion.yrel;
+                                mousex += event.motion.xrel;
+                                mousey -= event.motion.yrel;
                                 break;
 
                         case SDL_MOUSEBUTTONDOWN:
@@ -586,7 +586,8 @@ int     main(int argc, char *argv[])
                     if (opt_absmouse) {
                         umac_absmouse(absmousex, absmousey, mouse_button);
                     } else {
-                        umac_mouse(mousex, mousey, mouse_button);
+                        umac_mouse((int)(mousex / disp_scale),
+                                   (int)(mousey / disp_scale), mouse_button);
                     }
                 }
 

@@ -645,20 +645,28 @@ void    umac_absmouse(int x, int y, int button)
 #define MTemp_v 0x828
 #define RawMouse_h 0x82e
 #define RawMouse_v 0x82c
+#define Mouse_v 0x830
 #define CrsrNew 0x8ce
 #define CrsrCouple 0x8cf
 
         int oldx = RAM_RD16(RawMouse_h);
         int oldy = RAM_RD16(RawMouse_v);
 
+        if (x < 0) x = 0;
+        if (x >= (int)umac_disp_width) x = umac_disp_width - 1;
+        if (y < 0) y = 0;
+        if (y >= (int)umac_disp_height) y = umac_disp_height - 1;
+
         if(x != oldx) {
             RAM_WR16(MTemp_h, x);
             RAM_WR16(RawMouse_h, x);
+            RAM_WR16(Mouse_v + 2, x);
         }
 
         if (y != oldy) {
             RAM_WR16(MTemp_v, y);
             RAM_WR16(RawMouse_v, y);
+            RAM_WR16(Mouse_v, y);
         }
 
         if(x != oldx || y != oldy) {

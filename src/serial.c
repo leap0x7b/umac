@@ -119,7 +119,6 @@ int serial_stdio_prepare(void)
                 serial_stdio_termios_saved = 1;
                 tio.c_lflag &= ~(ICANON | ECHO);
                 tio.c_iflag &= ~(ICRNL | INLCR | IXON | IXOFF);
-                tio.c_oflag &= ~OPOST;
                 tio.c_cc[VMIN] = 1;
                 tio.c_cc[VTIME] = 0;
                 tcsetattr(STDIN_FILENO, TCSANOW, &tio);

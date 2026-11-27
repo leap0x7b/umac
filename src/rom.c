@@ -103,6 +103,22 @@ static int     rom_patch_plusv3(uint8_t *rom_base, int disp_width, int disp_heig
          */
         ROM_WR16(0xd92, 0xb381 /* eor.l d1, d1 */);     // Checksum compares 'same' kthx
 
+        /* Skip the RAM-size probe in P_ChecksumRomAndTestMemory.
+         *
+         * The emulator already knows the configured RAM size, so probing
+         * address lines is unnecessary and can touch addresses outside
+         * the mapped RAM for non-standard sizes.  Return success with:
+         *   A3 = RAM start, A5/D0 = RAM end, D1 = 0
+         * and branch to the routine's common success return.
+         */
+        ROM_WR16(0xd9e, 0x97cb);                        /* suba.l A3, A3 */
+        ROM_WR16(0xda0, 0x2a7c);                        /* movea.l #ram_size, A5 */
+        ROM_WR32(0xda2, ram_size);
+        ROM_WR16(0xda6, 0x200d);                        /* move.l A5, D0 */
+        ROM_WR16(0xda8, 0x7200);                        /* moveq #0, D1 */
+        ROM_WR16(0xdaa, 0x6000);                        /* bra.w success */
+        ROM_WR16(0xdac, 0xe36 - 0xdae);
+
         /* Replace .Sony driver: */
         memcpy(rom_base + ROM_PLUSv3_SONYDRV, sony_driver, sizeof(sony_driver));
         /* Register the FaultyRegion for the Sony driver: */
@@ -120,15 +136,11 @@ static int     rom_patch_plusv3(uint8_t *rom_base, int disp_width, int disp_heig
                 ROM_WR16(0x376, 0x2a7c); // moveal #ram_size, A5
                 ROM_WR16(0x378, ram_size >> 16);
                 ROM_WR16(0x37a, ram_size & 0xffff);
-                /* That overrides the probed memory size, but
-                 * P_ChecksumRomAndTestMemory returns a failure code for
-                 * things that aren't 128/512.  Skip that:
+                /* Keep the explicit MemTop override for sizes that are not
+                 * a standard 128K/512K configuration.  The RAM probe itself
+                 * is skipped above for every size.
                  */
                 ROM_WR16(0x132, 0x6000); // Bra (was BEQ)
-                /* FIXME: We should also remove the memory probe routine, by
-                 * allowing the ROM checksum to fail (it returns failure, then
-                 * we carry on).  This avoids wild RAM addrs being accessed.
-                 */
 
                 /* Fix up the sound buffer as used by BootBeep */
                 ROM_WR32(0x292, ram_size - 768);
