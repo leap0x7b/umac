@@ -42,6 +42,13 @@ void    scc_reset(void);
 void    scc_write(unsigned int address, uint8_t data);
 uint8_t scc_read(unsigned int address);
 
+/* Replace the transmit callback after init (e.g. when a host serial
+ * bridge is enabled). */
+void    scc_set_tx_callback(void (*tx)(int channel, uint8_t data));
+
+/* Number of bytes the channel's receive FIFO can accept right now. */
+int     scc_rx_free(int channel);
+
 /* Advance by CPU cycles (the SCC RTxC clock is derived internally). */
 void    scc_tick(int cpu_cycles);
 
@@ -49,6 +56,8 @@ void    scc_tick(int cpu_cycles);
 void    scc_set_dcd(int a, int b);
 /* Set a new state for the CTS pins (1 = clear to send). */
 void    scc_set_cts(int a, int b);
+/* Set one channel's CTS pin without changing the other. */
+void    scc_set_cts_line(int channel, int state);
 /* Deliver a received byte to a channel (0 = A, 1 = B). */
 void    scc_rx(int channel, uint8_t data);
 /* Deliver a received byte together with RR1 error/status bits. */

@@ -47,6 +47,8 @@
 #include "umac.h"
 #include "machw.h"
 #include "disc.h"
+#include "scc.h"
+#include "serial.h"
 
 #include "keymap_sdl.h"
 
@@ -63,7 +65,9 @@ static void     print_help(char *n)
                "\t-m, --mem <size>\t\tRAM size, maximum %d KB (default %d KB)\n"
                "\t-s, --screen <width>x<height>\tScreen size (default %dx%d)\n"
                "\t-S, --scale <scale>\t\tDisplay scale (default 1x)\n"
-               "\t-M, --mouse <absolute|relative>\tMouse positioning mode\n", n,
+               "\t-M, --mouse <absolute|relative>\tMouse positioning mode\n"
+               "\t-A, --serial-a <mode>\t\tSCC A (modem): none|stdio|pty|tcp:<port>|unix:<path>\n"
+               "\t-B, --serial-b <mode>\t\tSCC B (printer): none|stdio|pty|tcp:<port>|unix:<path>\n", n,
                UMAC_MEMSIZE_MAX, UMAC_MEMSIZE,
                DISP_WIDTH, DISP_HEIGHT);
 }
@@ -148,6 +152,8 @@ static const struct option long_options[] = {
         { "screen",   required_argument, NULL, 's' },
         { "scale",    required_argument, NULL, 'S' },
         { "mouse",    required_argument, NULL, 'M' },
+        { "serial-a", required_argument, NULL, 'A' },
+        { "serial-b", required_argument, NULL, 'B' },
         { NULL,       0,                 NULL, 0 }
 };
 
@@ -228,6 +234,8 @@ int     main(int argc, char *argv[])
         char *rom_dump_filename = NULL;
         char *ram_filename = "ram.bin";
         char *disc_filename = NULL;
+        char *serial_a = NULL;
+        char *serial_b = NULL;
         int ofd;
         int ch;
         int long_index = 0;
@@ -242,7 +250,7 @@ int     main(int argc, char *argv[])
         ////////////////////////////////////////////////////////////////////////
         // Args
 
-        while ((ch = getopt_long(argc, argv, "r:d:W:ihRm:s:S:M:",
+        while ((ch = getopt_long(argc, argv, "r:d:W:ihRm:s:S:M:A:B:",
                                  long_options, &long_index)) != -1) {
                 switch (ch) {
                 case 'r':
@@ -298,9 +306,30 @@ int     main(int argc, char *argv[])
                         }
                         break;
 
+                case 'A':
+                        serial_a = strdup(optarg);
+                        break;
+
+                case 'B':
+                        serial_b = strdup(optarg);
+                        break;
+
                 case 'h':
                 default:
                         print_help(argv[0]);
+                        return 1;
+                }
+        }
+
+        if (serial_a && serial_b &&
+            !strcmp(serial_a, "stdio") && !strcmp(serial_b, "stdio")) {
+                fprintf(stderr, "Only one serial channel may use stdio\n");
+                return 1;
+        }
+        if ((serial_a && !strcmp(serial_a, "stdio")) ||
+            (serial_b && !strcmp(serial_b, "stdio"))) {
+                if (serial_stdio_prepare() < 0) {
+                        fprintf(stderr, "Failed to prepare stdio serial mode\n");
                         return 1;
                 }
         }
@@ -488,6 +517,14 @@ int     main(int argc, char *argv[])
         umac_init(ram_base, rom_base, discs);
         umac_opt_disassemble(opt_disassemble);
 
+        scc_set_tx_callback(serial_tx);
+        if (serial_init(0, serial_a) < 0 ||
+            serial_init(1, serial_b) < 0) {
+                fprintf(stderr, "Failed to initialise serial bridge\n");
+                serial_shutdown();
+                return 1;
+        }
+
 #if ENABLE_AUDIO
         // Default state is paused, this unpauses it
         SDL_PauseAudioDevice(audio_device, 0);
@@ -509,6 +546,7 @@ int     main(int argc, char *argv[])
                 int mousey = 0;
                 int send_mouse = 0;
                 static int absmousex, absmousey;
+                serial_poll();
                 if (SDL_PollEvent(&event)) {
                         switch (event.type) {
                         case SDL_QUIT:
@@ -594,5 +632,6 @@ int     main(int argc, char *argv[])
                 }
         } while (!done);
 
+        serial_shutdown();
         return 0;
 }

@@ -1042,6 +1042,24 @@ void scc_init(struct scc_cb *cb)
         scc_reset();
 }
 
+void scc_set_tx_callback(void (*tx)(int channel, uint8_t data))
+{
+        scc.cb.tx = tx;
+}
+
+int scc_rx_free(int channel)
+{
+        int ch = channel ? SCC_CHANNEL_B : SCC_CHANNEL_A;
+        struct scc_channel *c = &scc.ch[ch];
+
+        if (!c->rx_enable)
+                return 0;
+        if ((c->wr[3] & SCC_WR3_AUTO_ENABLES) &&
+            !c->dcd && !c->loopback)
+                return 0;
+        return SCC_RX_FIFO_SIZE - c->rx_count;
+}
+
 void scc_set_dcd(int a, int b)
 {
         int vals[2] = { a != 0, b != 0 };
@@ -1055,17 +1073,22 @@ void scc_set_dcd(int a, int b)
         }
 }
 
+void scc_set_cts_line(int channel, int state)
+{
+        int ch = channel ? SCC_CHANNEL_B : SCC_CHANNEL_A;
+        struct scc_channel *c = &scc.ch[ch];
+
+        state = !!state;
+        if (!!c->cts == state)
+                return;
+        c->cts = (uint8_t)state;
+        scc_ext_changed(ch, SCC_RR0_CTS);
+}
+
 void scc_set_cts(int a, int b)
 {
-        int vals[2] = { a != 0, b != 0 };
-
-        for (int ch = 0; ch < 2; ch++) {
-                struct scc_channel *c = &scc.ch[ch];
-                if (!!c->cts == vals[ch])
-                        continue;
-                c->cts = (uint8_t)vals[ch];
-                scc_ext_changed(ch, SCC_RR0_CTS);
-        }
+        scc_set_cts_line(SCC_CHANNEL_A, a);
+        scc_set_cts_line(SCC_CHANNEL_B, b);
 }
 
 void scc_rx_status(int channel, uint8_t data, uint8_t status)
