@@ -44,6 +44,7 @@
 #endif
 
 #define SCSI_BLOCK_SIZE         512
+#define SCSI_CD_BLOCK_SIZE      2048
 
 /* SCSI phases */
 enum scsi_phase {
@@ -108,6 +109,8 @@ enum scsi_phase {
 struct scsi_target {
         int             attached;
         disc_descr_t    media;
+        uint8_t         device_type;    /* 0 = disk, 5 = CD-ROM */
+        uint32_t        block_size;
         uint8_t         sense_key;
         uint8_t         sense_asc;
         uint8_t         sense_ascq;
@@ -284,7 +287,9 @@ static int scsi_target_blocks(struct scsi_target *t)
         if (!t->media.base && !t->media.size && !t->media.op_read &&
             !t->media.op_write)
                 return 0;
-        return (int)(t->media.size / SCSI_BLOCK_SIZE);
+        if (!t->block_size)
+                return 0;
+        return (int)(t->media.size / t->block_size);
 }
 
 static int scsi_read_blocks(struct scsi_target *t, uint32_t lba,
@@ -298,7 +303,7 @@ static int scsi_read_blocks(struct scsi_target *t, uint32_t lba,
                 return -1;
         }
         if (lba > (uint32_t)scsi_target_blocks(t) ||
-            (count && lba + count > (uint32_t)scsi_target_blocks(t))) {
+            (count && (uint64_t)lba + count > (uint64_t)scsi_target_blocks(t))) {
                 scsi_set_sense(t, SCSI_KEY_ILLEGAL,
                                SCSI_ASC_LBA_OUT_OF_RANGE);
                 return -1;
@@ -310,8 +315,8 @@ static int scsi_read_blocks(struct scsi_target *t, uint32_t lba,
                 return 0;
         }
 
-        off = (size_t)lba * SCSI_BLOCK_SIZE;
-        len = (size_t)count * SCSI_BLOCK_SIZE;
+        off = (size_t)lba * t->block_size;
+        len = (size_t)count * t->block_size;
         scsi.inbuf = malloc(len);
         if (!scsi.inbuf)
                 return -1;
@@ -340,7 +345,7 @@ static int scsi_write_blocks(struct scsi_target *t, uint32_t lba,
 {
         size_t off;
 
-        if (t->media.read_only) {
+        if (t->media.read_only || t->device_type == 5) {
                 scsi_set_sense(t, 0x07, SCSI_ASC_WRITE_PROTECTED);
                 return -1;
         }
@@ -348,13 +353,13 @@ static int scsi_write_blocks(struct scsi_target *t, uint32_t lba,
                 scsi_set_sense(t, SCSI_KEY_ILLEGAL, SCSI_ASC_INVALID_COMMAND);
                 return -1;
         }
-        if (lba * SCSI_BLOCK_SIZE + len > t->media.size) {
+        if ((uint64_t)lba * t->block_size + len > t->media.size) {
                 scsi_set_sense(t, SCSI_KEY_ILLEGAL,
                                SCSI_ASC_LBA_OUT_OF_RANGE);
                 return -1;
         }
 
-        off = (size_t)lba * SCSI_BLOCK_SIZE;
+        off = (size_t)lba * t->block_size;
         if (t->media.base) {
                 memcpy(t->media.base + off, data, len);
         } else if (t->media.op_write(t->media.op_ctx, (uint8_t *)data, off,
@@ -365,7 +370,8 @@ static int scsi_write_blocks(struct scsi_target *t, uint32_t lba,
         return 0;
 }
 
-static void scsi_mode_sense_page(uint8_t page, uint8_t *buf, int *len)
+static void scsi_mode_sense_page(uint8_t page, uint32_t block_size,
+                                 int cdrom, uint8_t *buf, int *len)
 {
         int n = 0;
 
@@ -380,11 +386,24 @@ static void scsi_mode_sense_page(uint8_t page, uint8_t *buf, int *len)
                 break;
         case 0x03:      /* format device */
                 n = 22;
-                buf[12] = SCSI_BLOCK_SIZE >> 8;
-                buf[13] = SCSI_BLOCK_SIZE & 0xff;
+                buf[12] = block_size >> 8;
+                buf[13] = block_size & 0xff;
                 break;
         case 0x04:      /* rigid disk geometry */
                 n = 24;
+                break;
+        case 0x0e:      /* CD audio control */
+                if (!cdrom)
+                        break;
+                n = 14;
+                buf[0] = 0x06;  /* IMMED, SOTC */
+                buf[7] = 0x01;  /* channel 1 connected */
+                buf[8] = 0xff;  /* channel 1 volume */
+                buf[9] = 0x02;
+                buf[10] = 0xff;
+                buf[11] = 0x04;
+                buf[12] = 0xff;
+                buf[13] = 0x08;
                 break;
         case 0x30:      /* Apple vendor page, needed by HD SC Setup */
                 n = 20;
@@ -397,7 +416,8 @@ static void scsi_mode_sense_page(uint8_t page, uint8_t *buf, int *len)
 }
 
 static uint8_t *scsi_mode_sense(uint8_t page, int dbd, int ten,
-                                 size_t alloc, size_t *outlen)
+                                 size_t alloc, uint32_t block_size,
+                                 int cdrom, size_t *outlen)
 {
         uint8_t data[256];
         int n = 0;
@@ -409,36 +429,28 @@ static uint8_t *scsi_mode_sense(uint8_t page, int dbd, int ten,
         }
 
         if (!dbd) {
-                data[n++] = 0; /* density */
-                data[n++] = 0;
-                data[n++] = 0;
-                data[n++] = 0;
-                data[n++] = 0;
-                data[n++] = SCSI_BLOCK_SIZE >> 8;
-                data[n++] = SCSI_BLOCK_SIZE & 0xff;
-                /* The block descriptor is 8 bytes: add the missing byte. */
-                data[n++] = 0;
-                /* Reorder into the standard 8-byte block descriptor. */
-                {
-                        int base = ten ? 8 : 4;
-                        data[base + 0] = 0;             /* density */
-                        data[base + 1] = 0;             /* blocks, high */
-                        data[base + 2] = 0;
-                        data[base + 3] = 0;
-                        data[base + 4] = 0;             /* reserved */
-                        data[base + 5] = SCSI_BLOCK_SIZE >> 8;
-                        data[base + 6] = SCSI_BLOCK_SIZE & 0xff;
-                        data[base + 7] = 0;
-                }
+                int base = ten ? 8 : 4;
+
+                data[base + 0] = 0;             /* density */
+                data[base + 1] = 0;             /* number of blocks, high */
+                data[base + 2] = 0;
+                data[base + 3] = 0;
+                data[base + 4] = 0;             /* reserved */
+                data[base + 5] = block_size >> 8;
+                data[base + 6] = block_size & 0xff;
+                data[base + 7] = 0;
+                n = base + 8;
         }
 
         if (page == 0x3f) {
-                static const uint8_t pages[] = { 0x01, 0x02, 0x03, 0x04, 0x30 };
+                static const uint8_t pages[] = { 0x01, 0x02, 0x03, 0x04,
+                                                 0x0e, 0x30 };
                 for (unsigned i = 0; i < sizeof(pages); i++) {
                         uint8_t p[64];
                         int plen = 0;
 
-                        scsi_mode_sense_page(pages[i], p, &plen);
+                        scsi_mode_sense_page(pages[i], block_size, cdrom,
+                                             p, &plen);
                         if (!plen)
                                 continue;
                         data[n++] = pages[i];
@@ -450,7 +462,7 @@ static uint8_t *scsi_mode_sense(uint8_t page, int dbd, int ten,
                 uint8_t p[64];
                 int plen = 0;
 
-                scsi_mode_sense_page(page, p, &plen);
+                scsi_mode_sense_page(page, block_size, cdrom, p, &plen);
                 if (!plen) {
                         return NULL;
                 }
@@ -491,6 +503,54 @@ static void scsi_status(int status)
 {
         scsi.status = status;
         scsi_set_phase(SCSI_STATUS);
+}
+
+static void scsi_return_data(uint8_t *data, size_t len, size_t alloc)
+{
+        if (!alloc) {
+                free(data);
+                scsi_status(SCSI_STATUS_GOOD);
+                return;
+        }
+        if (!data) {
+                scsi_status(SCSI_STATUS_CHECK);
+                return;
+        }
+        if (alloc < len)
+                len = alloc;
+        scsi.inbuf = data;
+        scsi.inlen = len;
+        scsi.inpos = 0;
+        scsi_set_phase(SCSI_DATA_IN);
+}
+
+static uint32_t scsi_msf_raw(uint32_t lba)
+{
+        return ((lba / (75 * 60)) << 16) | (((lba / 75) % 60) << 8) |
+               (lba % 75);
+}
+
+static uint32_t scsi_msf(uint32_t lba)
+{
+        return scsi_msf_raw(lba + 150);
+}
+
+static uint8_t scsi_bcd(uint8_t v)
+{
+        return (uint8_t)(((v / 10) << 4) | (v % 10));
+}
+
+static uint8_t scsi_unbcd(uint8_t v)
+{
+        return (uint8_t)(((v >> 4) * 10) + (v & 0xf));
+}
+
+static void scsi_put_be32(uint8_t *p, uint32_t v)
+{
+        p[0] = v >> 24;
+        p[1] = v >> 16;
+        p[2] = v >> 8;
+        p[3] = v;
 }
 
 static void scsi_execute(const uint8_t *outdata, size_t outlen)
@@ -565,7 +625,7 @@ static void scsi_execute(const uint8_t *outdata, size_t outlen)
                       ((uint32_t)cmd[2] << 8) | cmd[3];
                 count = cmd[4] ? cmd[4] : 256;
                 if (!outdata) {
-                        scsi.outlen = (size_t)count * SCSI_BLOCK_SIZE;
+                        scsi.outlen = (size_t)count * t->block_size;
                         scsi.outpos = 0;
                         scsi.outbuf = malloc(scsi.outlen);
                         if (!scsi.outbuf) {
@@ -594,26 +654,51 @@ static void scsi_execute(const uint8_t *outdata, size_t outlen)
                 return;
 
         case 0x12: {    /* INQUIRY */
-                static const char vendor[] = "umac    ";
-                static const char product[] = "SCSI DISK       ";
-                uint8_t inquiry[36];
+                uint8_t inquiry[54];
                 size_t alloc = cmd[4];
+                size_t len;
 
                 memset(inquiry, 0, sizeof(inquiry));
-                inquiry[0] = 0x00;      /* direct-access disk */
-                inquiry[2] = 0x02;      /* SCSI-2 */
-                inquiry[3] = 0x02;
-                inquiry[4] = 31;
-                memcpy(inquiry + 8, vendor, 8);
-                memcpy(inquiry + 16, product, 16);
-                memcpy(inquiry + 32, "1.0 ", 4);
-                if (alloc < sizeof(inquiry))
-                        scsi.inlen = alloc;
-                else
-                        scsi.inlen = sizeof(inquiry);
-                scsi.inbuf = malloc(scsi.inlen);
+                if (t->device_type == 5) {
+                        /* Identify as an AppleCD/Sony CDU-8002 so the
+                         * Apple CD-ROM driver uses the Apple command
+                         * set rather than probing PC-style features. */
+                        inquiry[0] = 0x05;      /* CD-ROM */
+                        inquiry[1] = 0x80;      /* removable */
+                        inquiry[2] = 0x01;      /* SCSI-1 */
+                        inquiry[3] = 0x01;
+                        inquiry[4] = 0x31;
+                        memcpy(inquiry + 8, "SONY    ", 8);
+                        memcpy(inquiry + 16, "CD-ROM CDU-8002 ", 16);
+                        memcpy(inquiry + 32, "1.8g", 4);
+                        inquiry[39] = 0xd0;
+                        inquiry[40] = 0x90;
+                        inquiry[41] = 0x27;
+                        inquiry[42] = 0x3e;
+                        inquiry[43] = 0x01;
+                        inquiry[44] = 0x04;
+                        inquiry[45] = 0x91;
+                        inquiry[47] = 0x18;
+                        inquiry[48] = 0x06;
+                        inquiry[49] = 0xf0;
+                        inquiry[50] = 0xfe;
+                        len = sizeof(inquiry);
+                } else {
+                        inquiry[0] = 0x00;      /* direct-access disk */
+                        inquiry[2] = 0x02;      /* SCSI-2 */
+                        inquiry[3] = 0x02;
+                        inquiry[4] = 31;
+                        memcpy(inquiry + 8, "umac    ", 8);
+                        memcpy(inquiry + 16, "SCSI DISK       ", 16);
+                        memcpy(inquiry + 32, "1.0 ", 4);
+                        len = 36;
+                }
+                if (alloc < len)
+                        len = alloc;
+                scsi.inbuf = malloc(len ? len : 1);
                 if (scsi.inbuf)
-                        memcpy(scsi.inbuf, inquiry, scsi.inlen);
+                        memcpy(scsi.inbuf, inquiry, len);
+                scsi.inlen = len;
                 scsi.inpos = 0;
                 scsi_set_phase(SCSI_DATA_IN);
                 return;
@@ -639,10 +724,33 @@ static void scsi_execute(const uint8_t *outdata, size_t outlen)
                 scsi_status(SCSI_STATUS_GOOD);
                 return;
 
+        case 0x55:      /* MODE SELECT(10) */
+                if (!outdata) {
+                        uint16_t plen = ((uint16_t)cmd[7] << 8) | cmd[8];
+                        if (!plen) {
+                                scsi_status(SCSI_STATUS_GOOD);
+                                return;
+                        }
+                        scsi.outlen = plen;
+                        scsi.outpos = 0;
+                        scsi.outbuf = malloc(scsi.outlen);
+                        if (!scsi.outbuf) {
+                                scsi_status(SCSI_STATUS_CHECK);
+                                return;
+                        }
+                        scsi_set_phase(SCSI_DATA_OUT);
+                        return;
+                }
+                (void)outlen;
+                scsi_status(SCSI_STATUS_GOOD);
+                return;
+
         case 0x1a: {    /* MODE SENSE(6) */
                 int dbd = !!(cmd[1] & 0x08);
                 uint8_t *p = scsi_mode_sense(cmd[2] & 0x3f, dbd, 0,
-                                              cmd[4], &scsi.inlen);
+                                              cmd[4], t->block_size,
+                                              t->device_type == 5,
+                                              &scsi.inlen);
                 if (!p) {
                         scsi_set_sense(t, SCSI_KEY_ILLEGAL,
                                        SCSI_ASC_INVALID_COMMAND);
@@ -671,8 +779,8 @@ static void scsi_execute(const uint8_t *outdata, size_t outlen)
                 cap[3] = (blocks - 1) & 0xff;
                 cap[4] = 0;
                 cap[5] = 0;
-                cap[6] = SCSI_BLOCK_SIZE >> 8;
-                cap[7] = SCSI_BLOCK_SIZE & 0xff;
+                cap[6] = t->block_size >> 8;
+                cap[7] = t->block_size & 0xff;
                 scsi.inbuf = malloc(sizeof(cap));
                 if (scsi.inbuf)
                         memcpy(scsi.inbuf, cap, sizeof(cap));
@@ -692,6 +800,40 @@ static void scsi_execute(const uint8_t *outdata, size_t outlen)
                         scsi_set_phase(SCSI_DATA_IN);
                 return;
 
+        case 0xa8:      /* READ(12) */
+                lba = scsi_be32(cmd + 2);
+                count = scsi_be32(cmd + 6);
+                if (scsi_read_blocks(t, lba, count) < 0)
+                        scsi_status(SCSI_STATUS_CHECK);
+                else
+                        scsi_set_phase(SCSI_DATA_IN);
+                return;
+
+        case 0xbe: {    /* READ CD */
+                uint32_t flags = cmd[9];
+
+                lba = scsi_be32(cmd + 2);
+                count = ((uint32_t)cmd[6] << 16) |
+                        ((uint32_t)cmd[7] << 8) | cmd[8];
+                if (!count) {
+                        scsi_status(SCSI_STATUS_GOOD);
+                        return;
+                }
+                /* Bit 4 requests 2048 bytes of user data per sector.
+                 * That is exactly what a data ISO image contains. */
+                if (!(flags & 0x10)) {
+                        scsi_set_sense(t, SCSI_KEY_ILLEGAL,
+                                       SCSI_ASC_INVALID_COMMAND);
+                        scsi_status(SCSI_STATUS_CHECK);
+                        return;
+                }
+                if (scsi_read_blocks(t, lba, count) < 0)
+                        scsi_status(SCSI_STATUS_CHECK);
+                else
+                        scsi_set_phase(SCSI_DATA_IN);
+                return;
+        }
+
         case 0x2a:      /* WRITE(10) */
                 lba = scsi_be32(cmd + 2);
                 count = ((uint32_t)cmd[7] << 8) | cmd[8];
@@ -700,7 +842,7 @@ static void scsi_execute(const uint8_t *outdata, size_t outlen)
                                 scsi_status(SCSI_STATUS_GOOD);
                                 return;
                         }
-                        scsi.outlen = (size_t)count * SCSI_BLOCK_SIZE;
+                        scsi.outlen = (size_t)count * t->block_size;
                         scsi.outpos = 0;
                         scsi.outbuf = malloc(scsi.outlen);
                         if (!scsi.outbuf) {
@@ -742,7 +884,9 @@ static void scsi_execute(const uint8_t *outdata, size_t outlen)
                 int dbd = !!(cmd[1] & 0x08);
                 uint16_t alloc = ((uint16_t)cmd[7] << 8) | cmd[8];
                 uint8_t *p = scsi_mode_sense(cmd[2] & 0x3f, dbd, 1,
-                                              alloc, &scsi.inlen);
+                                              alloc, t->block_size,
+                                              t->device_type == 5,
+                                              &scsi.inlen);
                 if (!p) {
                         scsi_set_sense(t, SCSI_KEY_ILLEGAL,
                                        SCSI_ASC_INVALID_COMMAND);
@@ -755,9 +899,227 @@ static void scsi_execute(const uint8_t *outdata, size_t outlen)
                 return;
         }
 
+        case 0x43: {    /* READ TOC/PMA/ATIP */
+                uint8_t toc[64];
+                int n = 0;
+                int blocks = scsi_target_blocks(t);
+                int msf = !!(cmd[1] & 0x02);
+                int format = cmd[2] & 0x0f;
+                int start = cmd[6];
+                size_t alloc = ((size_t)cmd[7] << 8) | cmd[8];
+                uint8_t *p;
+
+                if (t->device_type != 5) {
+                        scsi_set_sense(t, SCSI_KEY_ILLEGAL,
+                                       SCSI_ASC_INVALID_COMMAND);
+                        scsi_status(SCSI_STATUS_CHECK);
+                        return;
+                }
+                if (!blocks) {
+                        scsi_set_sense(t, SCSI_KEY_NOT_READY,
+                                       SCSI_ASC_MEDIUM_NOT_PRESENT);
+                        scsi_status(SCSI_STATUS_CHECK);
+                        return;
+                }
+
+                memset(toc, 0, sizeof(toc));
+                if (format == 0) {
+                        int tracks;
+
+                        if (start == 0 || start == 1)
+                                tracks = 2;     /* track 1 + lead-out */
+                        else if (start == 0xaa)
+                                tracks = 1;     /* lead-out only */
+                        else
+                                tracks = 0;
+
+                        toc[0] = (2 + tracks * 8) >> 8;
+                        toc[1] = (2 + tracks * 8) & 0xff;
+                        toc[2] = 1;             /* first track */
+                        toc[3] = 1;             /* last track */
+                        n = 4;
+                        for (int i = 0; i < tracks; i++) {
+                                int track = (i == tracks - 1 &&
+                                             tracks == 2) ? 0xaa : 1;
+                                uint32_t lba = (track == 0xaa) ? blocks : 0;
+                                uint32_t addr = msf ? scsi_msf(lba) : lba;
+
+                                toc[n++] = 0;
+                                toc[n++] = 0x14; /* ADR=1, data track */
+                                toc[n++] = track;
+                                toc[n++] = 0;
+                                scsi_put_be32(&toc[n], addr);
+                                n += 4;
+                        }
+                } else if (format == 1) {
+                        uint32_t addr = msf ? scsi_msf(0) : 0;
+
+                        toc[0] = 0;
+                        toc[1] = 10;
+                        toc[2] = 1;             /* first session */
+                        toc[3] = 1;             /* last session */
+                        toc[4] = 0;
+                        toc[5] = 0x14;
+                        toc[6] = 1;
+                        toc[7] = 0;
+                        scsi_put_be32(&toc[8], addr);
+                        n = 12;
+                } else {
+                        scsi_set_sense(t, SCSI_KEY_ILLEGAL,
+                                       SCSI_ASC_INVALID_COMMAND);
+                        scsi_status(SCSI_STATUS_CHECK);
+                        return;
+                }
+
+                p = malloc(n);
+                if (p)
+                        memcpy(p, toc, n);
+                scsi_return_data(p, n, alloc);
+                return;
+        }
+
+        case 0x42: {    /* READ SUB-CHANNEL */
+                uint8_t sub[16];
+                size_t alloc = ((size_t)cmd[7] << 8) | cmd[8];
+                uint8_t *p;
+
+                memset(sub, 0, sizeof(sub));
+                sub[1] = 0x15;  /* no audio status */
+                sub[2] = 0;
+                sub[3] = 12;
+                sub[4] = 0x01;  /* current position format */
+                sub[5] = 0x14;  /* ADR=1, data track */
+                sub[6] = 1;     /* track 1 */
+                sub[7] = 1;     /* index 1 */
+                p = malloc(sizeof(sub));
+                if (p)
+                        memcpy(p, sub, sizeof(sub));
+                scsi_return_data(p, sizeof(sub), alloc);
+                return;
+        }
+
+        case 0xc0:      /* Apple EJECT */
+                scsi_status(SCSI_STATUS_GOOD);
+                return;
+
+        case 0xc1: {    /* Apple READ TOC */
+                uint8_t toc[64];
+                size_t alloc = ((size_t)cmd[7] << 8) | cmd[8];
+                int n = 0;
+                int blocks = scsi_target_blocks(t);
+                uint8_t operation = cmd[9] & 0xc0;
+                uint8_t *p;
+
+                if (t->device_type != 5) {
+                        scsi_set_sense(t, SCSI_KEY_ILLEGAL,
+                                       SCSI_ASC_INVALID_COMMAND);
+                        scsi_status(SCSI_STATUS_CHECK);
+                        return;
+                }
+                if (!blocks) {
+                        scsi_set_sense(t, SCSI_KEY_NOT_READY,
+                                       SCSI_ASC_MEDIUM_NOT_PRESENT);
+                        scsi_status(SCSI_STATUS_CHECK);
+                        return;
+                }
+
+                memset(toc, 0, sizeof(toc));
+                if (operation == 0x00) {
+                        toc[0] = 1;             /* first track */
+                        toc[1] = scsi_bcd(1);   /* last track */
+                        n = 4;
+                } else if (operation == 0x40) {
+                        uint32_t m = scsi_msf_raw(blocks);
+                        toc[0] = scsi_bcd((m >> 16) & 0xff);
+                        toc[1] = scsi_bcd((m >> 8) & 0xff);
+                        toc[2] = scsi_bcd(m & 0xff);
+                        n = 4;
+                } else if (operation == 0x80) {
+                        int start = scsi_unbcd(cmd[5]) - 1;
+                        int count = (int)(alloc / 4);
+
+                        for (int i = 0; i < count; i++) {
+                                int track = start + i;
+                                uint32_t lba = (track < 1) ? 0 : blocks;
+                                uint32_t m = scsi_msf_raw(lba);
+
+                                toc[n++] = 0x14; /* ADR=1, data track */
+                                toc[n++] = scsi_bcd((m >> 16) & 0xff);
+                                toc[n++] = scsi_bcd((m >> 8) & 0xff);
+                                toc[n++] = scsi_bcd(m & 0xff);
+                        }
+                } else {
+                        scsi_set_sense(t, SCSI_KEY_ILLEGAL,
+                                       SCSI_ASC_INVALID_COMMAND);
+                        scsi_status(SCSI_STATUS_CHECK);
+                        return;
+                }
+
+                p = malloc(n);
+                if (p)
+                        memcpy(p, toc, n);
+                scsi_return_data(p, n, alloc);
+                return;
+        }
+
+        case 0xc2: {    /* Apple READ Q SUBCODE */
+                uint8_t q[9];
+                size_t alloc = ((size_t)cmd[7] << 8) | cmd[8];
+                uint8_t *p;
+
+                memset(q, 0, sizeof(q));
+                q[1] = scsi_bcd(1);     /* track */
+                q[2] = 1;               /* index */
+                p = malloc(sizeof(q));
+                if (p)
+                        memcpy(p, q, sizeof(q));
+                scsi_return_data(p, sizeof(q), alloc);
+                return;
+        }
+
+        case 0xc3: {    /* Apple READ HEADER */
+                uint8_t hdr[4];
+                size_t alloc = ((size_t)cmd[7] << 8) | cmd[8];
+                uint32_t m = scsi_msf(0);
+                uint8_t *p;
+
+                hdr[0] = scsi_bcd((m >> 16) & 0xff);
+                hdr[1] = scsi_bcd((m >> 8) & 0xff);
+                hdr[2] = scsi_bcd(m & 0xff);
+                hdr[3] = 1;             /* mode 1 */
+                p = malloc(sizeof(hdr));
+                if (p)
+                        memcpy(p, hdr, sizeof(hdr));
+                scsi_return_data(p, sizeof(hdr), alloc);
+                return;
+        }
+
+        case 0xcc: {    /* Apple AUDIO STATUS */
+                uint8_t st[8];
+                size_t alloc = cmd[8];
+                uint8_t *p;
+
+                memset(st, 0, sizeof(st));
+                p = malloc(sizeof(st));
+                if (p)
+                        memcpy(p, st, sizeof(st));
+                scsi_return_data(p, sizeof(st), alloc);
+                return;
+        }
+
+        case 0xc8:      /* Apple audio search/play/pause/stop/scan/control */
+        case 0xc9:
+        case 0xca:
+        case 0xcb:
+        case 0xcd:
+        case 0xce:
+                scsi_status(SCSI_STATUS_GOOD);
+                return;
+
         default:
                 (void)ten;
-                SDBG("[SCSI: unhandled command %02x]\n", cmd[0]);
+                SDBG("[SCSI: unhandled command %02x target %d]\n",
+                     cmd[0], scsi.sel_id);
                 scsi_set_sense(t, SCSI_KEY_ILLEGAL,
                                SCSI_ASC_INVALID_COMMAND);
                 scsi_status(SCSI_STATUS_CHECK);
@@ -809,8 +1171,12 @@ static void scsi_deassert_ack(void)
         case SCSI_COMMAND:
                 if (scsi.cmdpos < (int)sizeof(scsi.cmdbuf))
                         scsi.cmdbuf[scsi.cmdpos++] = scsi.odr;
-                if (scsi.cmdpos == 1)
+                if (scsi.cmdpos == 1) {
                         scsi.cmdlen = scsi_cmd_len(scsi.odr);
+                        if (scsi.targets[scsi.sel_id].device_type == 5 &&
+                            (scsi.odr & 0xf0) == 0xc0)
+                                scsi.cmdlen = 10;
+                }
                 if (scsi.cmdpos >= scsi.cmdlen) {
                         scsi_execute(NULL, 0);
                 } else {
@@ -1087,7 +1453,8 @@ void scsi_write(unsigned int offset, uint8_t data)
         scsi_reg_write(reg, data);
 }
 
-int scsi_attach(int id, const disc_descr_t *disc)
+static int scsi_attach_common(int id, const disc_descr_t *disc,
+                              uint8_t device_type, uint32_t block_size)
 {
         if (id < 0 || id >= SCSI_NUM_IDS - 1 || !disc)
                 return -1;
@@ -1096,11 +1463,25 @@ int scsi_attach(int id, const disc_descr_t *disc)
         if (!disc->base && !disc->size && !disc->op_read && !disc->op_write)
                 return -1;
         scsi.targets[id].media = *disc;
+        if (device_type == 5)
+                scsi.targets[id].media.read_only = 1;
+        scsi.targets[id].device_type = device_type;
+        scsi.targets[id].block_size = block_size;
         scsi.targets[id].attached = 1;
         scsi.targets[id].sense_key = 0;
         scsi.targets[id].sense_asc = 0;
         scsi.targets[id].sense_ascq = 0;
         return 0;
+}
+
+int scsi_attach(int id, const disc_descr_t *disc)
+{
+        return scsi_attach_common(id, disc, 0, SCSI_BLOCK_SIZE);
+}
+
+int scsi_attach_cdrom(int id, const disc_descr_t *disc)
+{
+        return scsi_attach_common(id, disc, 5, SCSI_CD_BLOCK_SIZE);
 }
 
 int scsi_detach(int id)

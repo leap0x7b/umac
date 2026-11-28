@@ -43,6 +43,9 @@ void    scsi_write(unsigned int offset, uint8_t data);
  * copied, so the media buffer/callbacks must remain valid while attached.
  */
 int     scsi_attach(int id, const disc_descr_t *disc);
+/* Attach a CD-ROM; reads use 2048-byte logical blocks and writes are
+ * rejected as write-protected. */
+int     scsi_attach_cdrom(int id, const disc_descr_t *disc);
 int     scsi_detach(int id);
 int     scsi_is_attached(int id);
 

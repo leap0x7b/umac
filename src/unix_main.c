@@ -63,6 +63,7 @@ static void     print_help(char *n)
                "\t-W, --dumprom <rom dump path>\tDump ROM after patching\n"
                "\t-d, --floppy <disk path>\t\tFloppy image (repeatable)\n"
                "\t-H, --scsi <disk path>\t\tSCSI disk image (repeatable, IDs from 0)\n"
+               "\t-C, --cdrom <iso path>\t\tSCSI CD-ROM image (repeatable, IDs from 0)\n"
                "\t-R, --readonly\t\t\tMake the disks read-only\n"
                "\t-i, --trace\t\t\tDisassembled instruction trace\n"
                "\t-m, --mem <size>\t\tRAM size, maximum %d KB (default %d KB)\n"
@@ -148,6 +149,7 @@ static const struct option long_options[] = {
         { "rom",      required_argument, NULL, 'r' },
         { "floppy",   required_argument, NULL, 'd' },
         { "scsi",     required_argument, NULL, 'H' },
+        { "cdrom",    required_argument, NULL, 'C' },
         { "dumprom",  required_argument, NULL, 'W' },
         { "readonly", no_argument,       NULL, 'R' },
         { "trace",    no_argument,       NULL, 'i' },
@@ -239,6 +241,7 @@ int     main(int argc, char *argv[])
         char *ram_filename = "ram.bin";
         char *disc_filenames[DISC_NUM_DRIVES] = {0};
         char *scsi_filenames[SCSI_NUM_IDS] = {0};
+        int scsi_is_cd[SCSI_NUM_IDS] = {0};
         int num_discs = 0;
         int num_scsi = 0;
         char *serial_a = NULL;
@@ -257,7 +260,7 @@ int     main(int argc, char *argv[])
         ////////////////////////////////////////////////////////////////////////
         // Args
 
-        while ((ch = getopt_long(argc, argv, "r:d:H:W:ihRm:s:S:M:A:B:",
+        while ((ch = getopt_long(argc, argv, "r:d:H:C:W:ihRm:s:S:M:A:B:",
                                  long_options, &long_index)) != -1) {
                 switch (ch) {
                 case 'r':
@@ -283,7 +286,26 @@ int     main(int argc, char *argv[])
                                         "(maximum %d)\n", SCSI_NUM_IDS - 1);
                                 return 1;
                         }
-                        scsi_filenames[num_scsi++] = strdup(optarg);
+                        scsi_filenames[num_scsi] = strdup(optarg);
+                        {
+                                const char *dot = strrchr(optarg, '.');
+
+                                if (dot && (!strcasecmp(dot, ".iso") ||
+                                            !strcasecmp(dot, ".cdr")))
+                                        scsi_is_cd[num_scsi] = 1;
+                        }
+                        num_scsi++;
+                        break;
+
+                case 'C':
+                        if (num_scsi >= SCSI_NUM_IDS - 1) {
+                                fprintf(stderr, "Too many SCSI images "
+                                        "(maximum %d)\n", SCSI_NUM_IDS - 1);
+                                return 1;
+                        }
+                        scsi_filenames[num_scsi] = strdup(optarg);
+                        scsi_is_cd[num_scsi] = 1;
+                        num_scsi++;
                         break;
 
                 case 'R':
@@ -462,29 +484,36 @@ int     main(int argc, char *argv[])
         }
 
         for (int i = 0; i < num_scsi; i++) {
-                printf("Opening SCSI disk %d '%s'\n", i, scsi_filenames[i]);
+                int readonly = opt_readonly || scsi_is_cd[i];
+
+                printf("Opening SCSI %s %d '%s'\n",
+                       scsi_is_cd[i] ? "CD-ROM" : "disk", i,
+                       scsi_filenames[i]);
                 ofd = open(scsi_filenames[i],
-                           opt_readonly ? O_RDONLY : O_RDWR);
+                           readonly ? O_RDONLY : O_RDWR);
                 if (ofd < 0) {
-                        perror("SCSI disk");
+                        perror("SCSI image");
                         return 1;
                 }
 
                 fstat(ofd, &sb);
                 size_t disc_size = sb.st_size;
 
-                disc_base = mmap(0, disc_size, PROT_READ | PROT_WRITE,
-                                 opt_readonly ? MAP_PRIVATE : MAP_SHARED,
+                disc_base = mmap(0, disc_size,
+                                 readonly ? PROT_READ :
+                                            (PROT_READ | PROT_WRITE),
+                                 readonly ? MAP_PRIVATE : MAP_SHARED,
                                  ofd, 0);
                 if (disc_base == MAP_FAILED) {
-                        printf("Can't mmap SCSI disk!\n");
+                        printf("Can't mmap SCSI image!\n");
                         return 1;
                 }
-                printf("SCSI disk mapped at %p, size %ld\n",
+                printf("SCSI %s mapped at %p, size %ld\n",
+                       scsi_is_cd[i] ? "CD-ROM" : "disk",
                        (void *)disc_base, disc_size);
 
                 scsi_discs[i].base = disc_base;
-                scsi_discs[i].read_only = opt_readonly;
+                scsi_discs[i].read_only = readonly;
                 scsi_discs[i].size = disc_size;
         }
 
@@ -566,8 +595,11 @@ int     main(int argc, char *argv[])
 
         umac_init(ram_base, rom_base, discs);
         for (int i = 0; i < num_scsi; i++) {
-                if (scsi_attach(i, &scsi_discs[i]) < 0) {
-                        fprintf(stderr, "Failed to attach SCSI disk %d\n", i);
+                int r = scsi_is_cd[i] ?
+                        scsi_attach_cdrom(i, &scsi_discs[i]) :
+                        scsi_attach(i, &scsi_discs[i]);
+                if (r < 0) {
+                        fprintf(stderr, "Failed to attach SCSI image %d\n", i);
                         return 1;
                 }
         }
