@@ -49,6 +49,7 @@
 #include "rom.h"
 #include "disc.h"
 #include "scsi.h"
+#include "iwm.h"
 
 #ifdef PICO
 #include "pico.h"
@@ -162,6 +163,7 @@ static void     via_ra_changed(uint8_t val)
         // 3 = snd.pg2 (sound buffer select)
         // [2:0] = sound volume
         overlay = !!(val & 0x10);
+        iwm_set_side((val >> 5) & 1);
         if ((oldval ^ val) & 0x10) {
                 MDBG("OVERLAY CHANGING\n");
                 update_overlay_layout();
@@ -324,40 +326,6 @@ static void     scc_irq_set(int status)
                 m68k_set_virq(2, 0);
         }
         scc_irq_state = status;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// IWM
-
-static uint8_t iwm_regs[16];
-
-void    iwm_write(unsigned int address, uint8_t data)
-{
-        unsigned int r = (address >> 9) & 0xf;
-        MDBG("[IWM: WR %02x -> %d]\n", data, r);
-        switch (r) {
-        default:
-                MDBG("[IWM: unhandled WR %02x to reg %d]\n", data, r);
-        }
-        iwm_regs[r] = data;
-}
-
-uint8_t iwm_read(unsigned int address)
-{
-        unsigned int r = (address >> 9) & 0xf;
-        uint8_t data = iwm_regs[r];
-        switch (r) {
-        case 8:
-                data = 0xff;
-                break;
-        case 14:
-                data = 0x1f;
-                break;
-        default:
-                MDBG("[IWM: unhandled RD of reg %d]\n", r);
-        }
-        MDBG("[IWM: RD %d <- %02x]\n", r, data);
-        return data;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -652,6 +620,7 @@ int     umac_init(void *ram_base, void *rom_base, disc_descr_t discs[DISC_NUM_DR
         };
         scc_init(&scb);
         disc_init(discs);
+        iwm_init(discs);
         scsi_init();
 
         return 0;
@@ -745,6 +714,7 @@ void    umac_reset(void)
 {
         overlay = 1;
         via_reset();
+        iwm_reset();
         scc_reset();
         m68k_pulse_reset();
 }
@@ -776,6 +746,7 @@ int     umac_loop(void)
         // Device polling
         via_tick(used_cycles);
         scc_tick(used_cycles);
+        iwm_tick(used_cycles);
         kbd_check_work();
 
 	return sim_done;

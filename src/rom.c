@@ -41,20 +41,8 @@
 #define RERR(...)       fprintf(stderr, __VA_ARGS__)
 
 #define ROM_PLUSv3_VERSION      0x4d1f8172
-#define ROM_PLUSv3_SONYDRV      0x17d30
 
 #define M68K_INST_NOP           0x4e71
-
-////////////////////////////////////////////////////////////////////////////////
-// Replacement drivers to thwack over the ROM
-
-static const uint8_t sony_driver[] = {
-#include "sonydrv.h"
-};
-
-
-////////////////////////////////////////////////////////////////////////////////
-
 
 static int      rom_patch1(uint8_t *rom_base, int disp_width, int disp_height, int mem_size);
 #if !defined(UMAC_STANDALONE_PATCHER)
@@ -119,16 +107,6 @@ static int     rom_patch_plusv3(uint8_t *rom_base, int disp_width, int disp_heig
         ROM_WR16(0xdaa, 0x6000);                        /* bra.w success */
         ROM_WR16(0xdac, 0xe36 - 0xdae);
 
-        /* Replace .Sony driver: */
-        memcpy(rom_base + ROM_PLUSv3_SONYDRV, sony_driver, sizeof(sony_driver));
-        /* Register the FaultyRegion for the Sony driver: */
-        ROM_WR32(ROM_PLUSv3_SONYDRV + sizeof(sony_driver) - 4, PV_SONY_ADDR);
-
-        /* To do:
-         *
-         * - No IWM init
-         * - new Sound?
-         */
         if (ram_size > 128*1024 && ram_size < 512*1024) {
                 /* Hack to change memtop: try out a 256K Mac :) */
                 for (int i = 0x376; i < 0x37e; i += 2)

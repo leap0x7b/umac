@@ -28,6 +28,7 @@
 #include <stdio.h>
 
 #include "via.h"
+#include "m68k.h"
 
 #ifdef DEBUG
 #define VDBG(...)       printf(__VA_ARGS__)
@@ -129,6 +130,7 @@ static uint8_t  sr_tx_ack_pending;
 
 /* CPU-to-VIA clock accumulator. */
 static uint32_t via_clock_accum;
+static int      via_last_run;
 
 static void     via_assess_irq(void);
 static void     via_emit_pa(void);
@@ -138,6 +140,7 @@ static uint8_t  via_input_pb(void);
 static void     via_handshake_a(void);
 static void     via_handshake_b(void);
 static void     via_tick_clocks(uint32_t clocks);
+static void     via_sync(void);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -187,7 +190,10 @@ static uint8_t via_read_regb(void)
 
 uint8_t via_read(unsigned int address)
 {
-        unsigned int r = (address >> 9) & 0xf;
+        unsigned int r;
+
+        via_sync();
+        r = (address >> 9) & 0xf;
         uint8_t data = 0;
 
         switch (r) {
@@ -536,7 +542,7 @@ static uint8_t via_input_pb(void)
 
 static void via_assess_irq(void)
 {
-        int irq = (ifr & ier & (0x7f & ~VIA_IRQ_T2)) != 0;
+        int irq = (ifr & ier & 0x7f) != 0;
 
         if (irq != irq_status) {
                 irq_status = irq;
@@ -692,7 +698,10 @@ static void via_update_port_b(uint8_t data)
 
 void via_write(unsigned int address, uint8_t data)
 {
-        unsigned int r = (address >> 9) & 0xf;
+        unsigned int r;
+
+        via_sync();
+        r = (address >> 9) & 0xf;
 
         switch (r) {
         case VIA_RA:
@@ -826,16 +835,39 @@ static void via_tick_clocks(uint32_t clocks)
         via_assess_irq();
 }
 
-void via_tick(int cpu_cycles)
+static void via_advance_cpu_cycles(uint32_t cpu_cycles)
 {
         uint32_t total;
 
-        if (cpu_cycles <= 0)
+        if (!cpu_cycles)
                 return;
 
-        total = via_clock_accum + (uint32_t)cpu_cycles;
+        total = via_clock_accum + cpu_cycles;
         via_clock_accum = total % VIA_CPU_CLOCK_DIV;
         via_tick_clocks(total / VIA_CPU_CLOCK_DIV);
+}
+
+/* Advance the VIA to the current point within the current CPU timeslice,
+ * so software polling a timer sees it count down without returning to
+ * the main loop. */
+static void via_sync(void)
+{
+        int run = m68k_cycles_run();
+
+        if (run > via_last_run) {
+                via_advance_cpu_cycles((uint32_t)(run - via_last_run));
+                via_last_run = run;
+        }
+}
+
+void via_tick(int cpu_cycles)
+{
+        int run = m68k_cycles_run();
+
+        (void)cpu_cycles;
+        if (run > via_last_run)
+                via_advance_cpu_cycles((uint32_t)(run - via_last_run));
+        via_last_run = 0;
 }
 
 int via_limit_cycles(int cpu_cycles)
@@ -956,6 +988,7 @@ void via_reset(void)
         sr_tx_ack_pending = 0;
 
         via_clock_accum = 0;
+        via_last_run = m68k_cycles_run();
         irq_status = 0;
 
         via_emit_pa();

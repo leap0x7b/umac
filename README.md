@@ -8,7 +8,7 @@ Changes from evansm7/umac:
 - Runtime-configurable RAM and screen size
 - Full VIA and SCC implementation
 - Serial I/O
-- Multiple floppy support
+- Full IWM implementation (the original has simulated floppy, "hard disks" that are simply HFS partitions with no partition map doesn't work in this fork as a result)
 - SCSI support
 
 > [!WARNING]  

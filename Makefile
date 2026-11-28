@@ -81,22 +81,3 @@ main:	$(OBJS)
 clean:
 	make -C $(MUSASHI) clean
 	rm -f $(MY_OBJS) main patcher
-
-################################################################################
-# Mac driver sources (no need to generally rebuild
-# Needs a m68k-linux-gnu binutils, but not GCC.
-
-M68K_CROSS ?= m68k-apple-macos-
-M68K_AS = $(M68K_CROSS)as
-M68K_LD = $(M68K_CROSS)ld
-M68K_OBJCOPY = $(M68K_CROSS)objcopy
-
-include/sonydrv.h:	sonydrv.bin
-	xxd -i < $< > $@
-
-.PHONY: sonydrv.bin
-sonydrv.bin:	macsrc/sonydrv.S
-	@# Yum hacky
-	cpp $< | $(M68K_AS) -o sonydrv.o
-	$(M68K_LD) sonydrv.o -o sonydrv.elf -Ttext=0
-	$(M68K_OBJCOPY) sonydrv.elf -O binary --keep-section=.text $@

@@ -13,6 +13,7 @@
 #include <stdlib.h>
 
 #include "disc.h"
+#include "iwm.h"
 #include "m68k.h"
 #include "machw.h"
 
@@ -249,6 +250,7 @@ int disc_insert(int drive, const disc_descr_t *disc)
         /* The Sony driver's accRun notices this and posts a disk event. */
         info->to_be_mounted = 1;
         info->mount_at_tick = ReadMacInt32(0x16a);
+        iwm_disk_insert(drive, disc);
 
         if (info->status) {
                 WriteMacInt8(info->status + dsWriteProt,
@@ -272,6 +274,7 @@ int disc_eject(int drive)
         info->op_ctx = NULL;
         info->op_read = NULL;
         info->op_write = NULL;
+        iwm_disk_eject(drive);
 
         if (info->status) {
                 WriteMacInt8(info->status + dsDiskInPlace, 0);
