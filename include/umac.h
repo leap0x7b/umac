@@ -32,6 +32,8 @@
 
 int     umac_init(void *_ram_base, void *_rom_base, disc_descr_t discs[DISC_NUM_DRIVES]);
 int     umac_loop(void);
+/* Total CPU cycles executed so far (used by host-side speed control). */
+uint64_t umac_get_cycles(void);
 void    umac_reset(void);
 void    umac_opt_disassemble(int enable);
 void    umac_mouse(int deltax, int deltay, int button);

@@ -729,6 +729,11 @@ void    umac_disc_ejected(void)
 #endif*/
 }
 
+uint64_t umac_get_cycles(void)
+{
+        return global_cycles;
+}
+
 /* Run the emulator for about a frame.
  * Returns 0 for not-done, 1 when an exit/done condition arises.
  */

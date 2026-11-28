@@ -10,6 +10,7 @@ Changes from evansm7/umac:
 - Serial I/O
 - Full IWM implementation (the original has simulated floppy, "hard disks" that are simply HFS partitions with no partition map doesn't work in this fork as a result)
 - SCSI support
+- Speed controls (the original runs at the maximum speed the host machine can handle)
 
 > [!WARNING]  
 > The above changes are all developed in part using LLM-based coding agents with minimal human review. Expect sloppy code in this fork.

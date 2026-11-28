@@ -33,6 +33,7 @@
 #define ROM_ADDR        0x400000        /* Regular base (and 0, when overlay=0 */
 #define RAM_SIZE        (1024*UMAC_MEMSIZE)
 #define RAM_HIGH_ADDR   0x600000
+#define CPU_HZ          7833600         /* 68000-based Compact Macintosh line */
 
 extern unsigned int umac_ram_size;
 extern unsigned int umac_ram_mask;

@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "scc.h"
+#include "machw.h"
 
 #ifdef DEBUG
 #define SDBG(...)       printf(__VA_ARGS__)
@@ -121,7 +122,6 @@
 
 /* SCC RTxC is 3.672MHz on the compact Macs, the CPU is 7.8336MHz. */
 #define SCC_CLOCK_HZ            3672000u
-#define SCC_CPU_CLOCK_HZ        7833600u
 
 struct scc_channel {
         uint8_t wr[16];
@@ -1126,8 +1126,8 @@ void scc_tick(int cpu_cycles)
                 return;
 
         scc.clock_accum += (uint64_t)(uint32_t)cpu_cycles * SCC_CLOCK_HZ;
-        clocks = (uint32_t)(scc.clock_accum / SCC_CPU_CLOCK_HZ);
-        scc.clock_accum %= SCC_CPU_CLOCK_HZ;
+        clocks = (uint32_t)(scc.clock_accum / CPU_HZ);
+        scc.clock_accum %= CPU_HZ;
 
         for (int ch = 0; ch < 2; ch++) {
                 struct scc_channel *c = &scc.ch[ch];

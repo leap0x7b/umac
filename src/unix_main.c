@@ -36,6 +36,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
+#include <errno.h>
+#include <math.h>
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
@@ -61,7 +64,7 @@ static void     print_help(char *n)
         printf("Syntax: %s <options>\n"
                "\t-r, --rom <rom path>\t\tDefault 'rom.bin'\n"
                "\t-W, --dumprom <rom dump path>\tDump ROM after patching\n"
-               "\t-d, --floppy <disk path>\t\tFloppy image (repeatable)\n"
+               "\t-d, --floppy <disk path>\tFloppy image (repeatable)\n"
                "\t-H, --scsi <disk path>\t\tSCSI disk image (repeatable, IDs from 0)\n"
                "\t-C, --cdrom <iso path>\t\tSCSI CD-ROM image (repeatable, IDs from 0)\n"
                "\t-R, --readonly\t\t\tMake the disks read-only\n"
@@ -70,6 +73,7 @@ static void     print_help(char *n)
                "\t-s, --screen <width>x<height>\tScreen size (default %dx%d)\n"
                "\t-S, --scale <scale>\t\tDisplay scale (default 1x)\n"
                "\t-M, --mouse <absolute|relative>\tMouse positioning mode\n"
+               "\t-T, --speed <Nx|max>\t\tEmulation speed (default 1x)\n"
                "\t-A, --serial-a <mode>\t\tSCC A (modem): none|stdio|pty|tcp:<port>|unix:<path>\n"
                "\t-B, --serial-b <mode>\t\tSCC B (printer): none|stdio|pty|tcp:<port>|unix:<path>\n", n,
                UMAC_MEMSIZE_MAX, UMAC_MEMSIZE,
@@ -145,6 +149,42 @@ static int      parse_mouse_mode(const char *arg, int *absmouse)
         return -1;
 }
 
+static uint64_t now_ns(void)
+{
+        struct timespec ts;
+
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+/* Parse "max", "1x", "2.5x", or a bare number into a multiplier.
+ * Returns 0 for max/uncapped. */
+static int parse_speed(const char *arg, double *mult)
+{
+        char *end;
+        double v;
+
+        if (!arg || !*arg)
+                return -1;
+        if (!strcasecmp(arg, "max")) {
+                *mult = 0.0;
+                return 0;
+        }
+
+        v = strtod(arg, &end);
+        if (end == arg)
+                return -1;
+        if (*end == 'x' || *end == 'X')
+                end++;
+        if (*end)
+                return -1;
+        if (!isfinite(v) || v < 0.0)
+                return -1;
+
+        *mult = v;
+        return 0;
+}
+
 static const struct option long_options[] = {
         { "rom",      required_argument, NULL, 'r' },
         { "floppy",   required_argument, NULL, 'd' },
@@ -158,6 +198,7 @@ static const struct option long_options[] = {
         { "screen",   required_argument, NULL, 's' },
         { "scale",    required_argument, NULL, 'S' },
         { "mouse",    required_argument, NULL, 'M' },
+        { "speed",    required_argument, NULL, 'T' },
         { "serial-a", required_argument, NULL, 'A' },
         { "serial-b", required_argument, NULL, 'B' },
         { NULL,       0,                 NULL, 0 }
@@ -252,6 +293,7 @@ int     main(int argc, char *argv[])
         int opt_disassemble = 0;
         int opt_readonly = 0;
         int opt_absmouse = 1;
+        double opt_speed = 1.0;
         int disp_width = DISP_WIDTH;
         int disp_height = DISP_HEIGHT;
         int ram_size_kb = UMAC_MEMSIZE;
@@ -260,7 +302,7 @@ int     main(int argc, char *argv[])
         ////////////////////////////////////////////////////////////////////////
         // Args
 
-        while ((ch = getopt_long(argc, argv, "r:d:H:C:W:ihRm:s:S:M:A:B:",
+        while ((ch = getopt_long(argc, argv, "r:d:H:C:W:ihRm:s:S:M:T:A:B:",
                                  long_options, &long_index)) != -1) {
                 switch (ch) {
                 case 'r':
@@ -349,6 +391,14 @@ int     main(int argc, char *argv[])
                         }
                         break;
 
+                case 'T':
+                        if (parse_speed(optarg, &opt_speed)) {
+                                fprintf(stderr, "Invalid speed '%s' "
+                                        "(expected Nx or max)\n", optarg);
+                                return 1;
+                        }
+                        break;
+
                 case 'A':
                         serial_a = strdup(optarg);
                         break;
@@ -391,8 +441,12 @@ int     main(int argc, char *argv[])
                 perror("framebuffer");
                 return 1;
         }
-        printf("Configuration: %d KB RAM, %dx%dx1 screen\n",
+        printf("Configuration: %d KB RAM, %dx%dx1 screen, speed ",
                ram_size_kb, disp_width, disp_height);
+        if (opt_speed > 0.0)
+                printf("%gx\n", opt_speed);
+        else
+                printf("max\n");
 
         ////////////////////////////////////////////////////////////////////////
         // Load memories/discs
@@ -627,6 +681,8 @@ int     main(int argc, char *argv[])
         uint64_t last_vsync = 0;
 #endif
         uint64_t last_1hz = 0;
+        uint64_t speed_start_ns = now_ns();
+        uint64_t speed_start_cycles = umac_get_cycles();
         do {
                 struct timeval tv_now;
                 SDL_Event event;
@@ -680,6 +736,25 @@ int     main(int argc, char *argv[])
                 }
 
                 done |= umac_loop();
+
+                if (opt_speed > 0.0) {
+                        uint64_t elapsed = now_ns() - speed_start_ns;
+                        double target = (double)(umac_get_cycles() -
+                                                 speed_start_cycles) *
+                                        1000000000.0 /
+                                        (CPU_HZ * opt_speed);
+
+                        if (target > (double)elapsed) {
+                                uint64_t need = (uint64_t)(target - elapsed);
+                                struct timespec req;
+
+                                req.tv_sec = need / 1000000000ULL;
+                                req.tv_nsec = need % 1000000000ULL;
+                                while (nanosleep(&req, &req) == -1 &&
+                                       errno == EINTR)
+                                        ;
+                        }
+                }
 
                 gettimeofday(&tv_now, NULL);
                 uint64_t now_usec = (tv_now.tv_sec * 1000000) + tv_now.tv_usec;
